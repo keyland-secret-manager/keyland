@@ -198,7 +198,7 @@ c2EtZml4dHVyZQEC
         XCTAssertTrue(keyring.identities().isEmpty, "签不了的 key 不能报「我能签」")
         let state = try keyring.status()
         XCTAssertEqual(state.first?.keyType, "ecdsa-sha2-nistp256")
-        XCTAssertEqual(state.first?.reason, "M3 只签 ed25519（这把是 ecdsa-sha2-nistp256）")
+        XCTAssertEqual(state.first?.reason, "只签 ed25519（这把是 ecdsa-sha2-nistp256）")
     }
 
     func testNonKeyItemIsReported() throws {

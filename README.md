@@ -63,7 +63,7 @@ keyland backup --gen-passphrase                  # 抄下那条一次性口令;�
 - **到期提醒在裸二进制里只能打印。** `UNUserNotificationCenter` 硬要 bundle identifier,所以真通知要跑打包好的 `Keyland.app`(还没打包,见 [docs/roadmap.md](docs/roadmap.md));没打包时 `ui run` 在菜单里明写"通知不可用",`serve` 与 `keyland jobs run` 把该发的打印出来 —— 不静默丢掉。
 - **兼容面只读。** 官方 `infisical` CLI 的写命令(`set / create / update / delete / revoke`)打过来会明确报不支持,不会静默丢弃——`--domain` 的 base URL 会被拼死成 `/api/v1/...`,`--url` 又同时决定身份端点,所以"把写改道到别的 host"这种绕法结构上不成立([docs/infisical-compat.md](docs/infisical-compat.md))。
 - **ssh agent 只签 ed25519**。RSA / ECDSA 存得进、导得出,但 agent 不把它们列给 `ssh`(不列就不会被挑中),避免出现"看着能用、真用时报错"。
-- 没有 `keyland run`(env 注入)、没有 `import`、没有生成器(`ghp_` / `AKIA` 那种一键生成)—— 都还没写。
+- 没有 `keyland run`(env 注入)、没有 `import` —— 都还没写。生成器只覆盖"接收方是我们自己"的那几类(`hex32` / webhook secret / base64url / base62);`ghp_` / `AKIA` 那种 provider 签发的**故意不生成**(本地拼的形状对但没人认),只校验形状。
 - 只有 macOS 14+,且**没做 Developer ID 签名与公证**:未签名二进制的 Keychain ACL 认 CDHash,重新编译一次就会导致钥匙串重新弹窗(处置办法写在 [docs/security-model.md](docs/security-model.md) 末尾)。没有 Linux/Windows,没有 iOS。
 
 ## 装与测

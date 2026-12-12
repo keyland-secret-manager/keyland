@@ -271,7 +271,7 @@ func runTool(_ path: String, _ arguments: [String]) -> (rc: Int32, out: String, 
 }
 
 let helpText = """
-keyland — macOS 原生 SSH 密钥 / token 保管器（M3）
+keyland — macOS 原生 SSH 密钥 / token 保管器
 
   keyland init                                  建库 + KEK（默认进 Keychain）+ default 项目
   keyland status                                库在哪、KEK 在哪、有多少条
@@ -478,7 +478,7 @@ func dispatch() throws {
         out(helpText)
 
     case "version", "--version":
-        out("keyland \(AgentRouter.version) (schema \(Vault.schemaVersion), M3)")
+        out("keyland \(AgentRouter.version) (schema \(Vault.schemaVersion))")
 
     case "init":
         let vault = openVault()

@@ -16,7 +16,7 @@
 |---|---|
 | `keyland init` | 建目录(0700)与库、铸 KEK 存钥匙串、铸 HTTP bearer、建 `default` 项目。幂等:再跑一次不会覆盖已有 KEK |
 | `keyland status` | 数据目录、KEK 来源、install id、条目数(按 kind/环境)、agent 是否在跑、`ssh.sock` 在不在听、能签的身份表 |
-| `keyland version` | `keyland 0.1.0 (schema 1, M3)`,`schema` 是 SQLite 的 `user_version` |
+| `keyland version` | `keyland 0.1.0 (schema 1)`,`schema` 是 SQLite 的 `user_version` |
 
 ## 项目
 

@@ -10,7 +10,7 @@
 git clone https://github.com/mizuka-wu/keyland && cd keyland
 swift build -c release
 mkdir -p ~/bin && cp .build/release/keyland ~/bin/keyland   # 或 /opt/homebrew/bin
-keyland version                                             # keyland 0.1.0 (schema 1, M3)
+keyland version                                             # keyland 0.1.0 (schema 1)
 ```
 
 要求 macOS 14+。没做 Developer ID 签名与公证,所以从源码编出来的二进制是未签名的:**每次重新编译,钥匙串都会认为它是新程序并重新弹窗**——这是 Apple 的 ACL 行为,不是 keyland 的 bug,处置办法见 [security-model.md](security-model.md) 末尾。

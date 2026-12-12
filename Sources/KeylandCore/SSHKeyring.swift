@@ -249,7 +249,7 @@ public final class VaultKeyring: SSHAgentKeyring {
                                      keyType: keyType, seed: nil, unlockedAt: nil,
                                      expiresAt: nil,
                                      reason: keyType == "ssh-ed25519" ? "推不出公钥" :
-                                         "M3 只签 ed25519（这把是 \(keyType)）")
+                                         "只签 ed25519（这把是 \(keyType)）")
             return
         }
         let fp = SSHKey.fingerprintSHA256(blob: blob)
