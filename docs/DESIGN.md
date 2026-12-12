@@ -235,7 +235,7 @@ infisical secrets-manager run --domain=$INFISICAL_URL_NO_UPDATE --projectId=defa
 | M2 ✅ | Infisical 兼容只读子集 + 常驻 agent | `infisical secrets-manager run --domain=http://127.0.0.1:PORT --projectId=… -- printenv K` 打出我们库里的值；`secrets export --format=json/dotenv` 同（0.45.19 命令名带 `secrets-manager`，`--format` 才是格式） |
 | M3 ✅ | OpenSSH agent（先 ed25519） | `SSH_AUTH_SOCK=…/ssh.sock ssh -T git@github.com` 成功且 `~/.ssh` 无私钥落盘；`audit` 里有每次签名 |
 | M4 | 菜单栏 UI + 备份/恢复 + 定期 job | UI 列表/搜索/复制/到期；恢复后指纹全对；iCloud 文件在别的机器上能 `restore`（手动验一次即可） |
-| M5 | token 特性 | 生成器（GitHub PAT/GH、AWS AKIA、Stripe sk_、JWT 长度校验）；`expires_at` 到期前 7/1 天发 `UNUserNotification`；轮换写 `item_history` |
+| M5 | token 特性 | 生成器只在"接收方是我们自己"的那几类（hex/webhook secret/base64url/base62）；GitHub PAT、AWS、Stripe、JWT 只校验形状（本地造的形状对但没人认，见 `Tokens.swift` 顶部注释）；`expires_at` 到期前 7/1 天发 `UNUserNotification`；轮换写 `item_history`，`keyland history` 看版本 |
 
 INFERENCE 工作量：M0–M2 全职 2–3 周；M3 +1–2 周（agent 协议 + RSA/ECDSA 签名实现）；M4 +1–2 周；M5 +1 周。
 

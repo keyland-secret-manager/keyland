@@ -427,6 +427,19 @@ public final class Vault {
         return updated
     }
 
+    /// 只改到期时间。不走 `update`：值没变，不该多占一个版本、也不该在 `item_history` 里
+    /// 存一份跟当前一模一样的密文（保留窗口是有限的，多一条就把真正该留的旧值挤出去了）。
+    @discardableResult
+    public func setExpiry(item: Item, to expiresAt: Int?, actor: String = "cli") throws -> Item {
+        try db.run("UPDATE item SET expires_at = ?, updated_at = ? WHERE id = ?",
+                   [expiresAt.map { Bind.int($0) } ?? .null, .int(Util.now()), .text(item.id)])
+        recordAudit(actor: actor, action: AuditAction.update, project: item.projectSlug, item: item.name,
+                    kind: item.kind.rawValue, ok: true,
+                    detail: "v\(item.version) 到期改为 \(expiresAt.map { "unix:\($0)" } ?? "无")")
+        guard let updated = try self.item(id: item.id) else { throw KeylandError("内部错误：更新后读不到 \(item.name)") }
+        return updated
+    }
+
     public func delete(item: Item, actor: String = "cli") throws {
         try db.run("DELETE FROM item WHERE id = ?", [.text(item.id)])
         recordAudit(actor: actor, action: AuditAction.delete, project: item.projectSlug, item: item.name,

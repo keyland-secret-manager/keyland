@@ -30,13 +30,15 @@ keyland project ls
 ## 存
 
 ```
-keyland add NAME (--stdin | --value-from-file PATH | --value-from-env VAR)
+keyland add NAME (--stdin | --value-from-file PATH | --value-from-env VAR | --format 本地可造的种类)
               [--project SLUG] [--env ENV] [--kind token|ssh_key|secret]
-              [--hint TEXT] [--expires YYYY-MM-DD] [--strip-trailing-newline]
+              [--hint TEXT] [--expires YYYY-MM-DD] [--strip-trailing-newline] [--force]
 ```
 
 - 值必须非空(要存空值目前直接拒绝,避免误存)。
-- 同名同环境同 kind 已存在 ⇒ 报错,不覆盖;改值走 `rm` + `add`(轮换历史见 M5)。
+- 同名同环境同 kind 已存在 ⇒ 报错,不覆盖;换值走 `keyland rotate`(留历史)或 `rm` + `add`。
+- `--format` 有两种用法:值从外头来时**校验形状**(粘贴截断当场就报,`--force` 才放行);一个值来源都没给、而该种类本地能造时**现造一条**存进去(值不进 argv、不打屏,`ps` 与终端回滚里都没有)。见下面 [token：种类、生成与轮换](#token种类生成与轮换)。
+- 没给 `--format` 时形状表会**认**一下这条像哪种,认出来就顺手填提示字段(并且说明是认出来的)。
 - `--kind ssh_key` 会解析私钥并自动填指纹,解析不出公钥只警告不拒绝:
   ```
   私钥：ssh-ed25519 openssh SHA256:lYQy…
@@ -55,6 +57,64 @@ keyland get NAME [--project SLUG] [--env ENV] [--out PATH]
 `get` 输出原样字节,`--out` 落文件(0600)。两者都写审计。
 
 `keyland rm NAME [--project SLUG] [--kind K]` 删除条目(历史一起删,当前没做保留)。
+
+## token：种类、生成与轮换
+
+```
+keyland gen ls                        # 有哪些种类、谁能造、干什么用
+keyland gen TYPE [--count N]          # 现造一条打到 stdout（N 最多 20）
+keyland rotate NAME [--format TYPE]   # 现造一条新的盖上，旧值进 item_history
+keyland history NAME [--env ENV]      # 被换下来过哪些版本（版本/时间/原因，值不外泄）
+keyland expires NAME --expires YYYY-MM-DD | --clear
+```
+
+种类分两类,这条线是**故意**划的:
+
+| 谁能造 | 种类 | `gen` / `rotate` |
+|---|---|---|
+| 本地 | `hex32`、`github-webhook`、`base64url32`、`base62-40` | 生成;熵来自 `SecRandomCopyBytes`,取字母表下标用拒绝采样(不留取模偏差) |
+| 对方 | `github-pat`、`github-fine`、`aws-key-id`、`aws-secret`、`stripe-key`、`jwt` | 拒绝,只校验形状与填提示字段 |
+
+本地随机拼一条 `ghp_…`,形状跟 GitHub 真发的那条一模一样、GitHub 却不认。工具要是悄悄把它存进库、再报一句"轮换完成",用户就带着一条废品去 GitHub 了 —— 那比不做还糟。所以 provider 那一类**不做生成**,`gen`/`rotate` 会说明去哪儿要新的:
+
+```
+$ keyland gen github-pat
+keyland: GitHub 经典 PAT（`ghp_` + 36 位） 只有 GitHub 能签发：本地重新生成只会造出一条形状对、但没人认的废品。去 GitHub 那边重新签发，再存回这一条
+```
+
+校验器管的是天天发生的真事故:**粘贴截断**。存进去时少四个字符,三个月后排查最值钱:
+
+```
+$ printf 'ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ01234567' | keyland add CUT --stdin --format github-pat
+keyland: GitHub 经典 PAT（`ghp_` + 36 位） 形状对不上：ghp_ 后面是 34 位，应该是 36 位（少的那截基本就是粘贴被截断了）
+  确认这条就是要存的那条，就加 --force
+```
+
+形状相近的会认串,所以在话里就把该用哪个种类说出来:经典 PAT 存成 fine-grained 会提示 `改用 --format github-fine`,`ASIA` 开头会说明"那是 STS 临时凭据,几小时就废"。
+
+`rotate` 只动本地能造的那几类,认不出这条现在是哪种就停下让你 `--format` 指明白(不猜):
+
+```
+$ keyland rotate OWN_KEY
+OWN_KEY v1 → v2：新值按 base62-40 的形状盖上去了
+  旧值还在 item_history 的第 1 版里（也是密文）：keyland history OWN_KEY
+  用它的那边（自家服务的配置、webhook 设置…）也得换成新值 —— 旧值在那边并没失效
+
+$ keyland history OWN_KEY
+VERSION  什么时候             为什么
+v1       2026-12-12 15:48:35  轮换（base62-40）
+现在生效的是 v2；每条最多留 8 版旧值（库里 meta 的 retain_versions 可调，旧版都是密文）
+```
+
+旧值 CLI 取不出来(`get` 只解当前版本),要回滚就 `rm` 再 `add` 把旧值粘回去。`expires` 只改到期时间,**不产生新版本** —— 值没变,历史里多存一份一模一样的密文只会把真正该留的那版挤出保留窗口:
+
+```
+$ keyland expires OWN_KEY --expires 2027-01-31
+OWN_KEY 的到期时间：2027-01-31 00:00:00
+  到期提醒按新时间重来：还剩 7 天 / 1 天 / 已过期 各一次，旧那份去重记录挡不住它
+```
+
+提醒怎么发、什么时候发见下面[定期 job](#定期-job)。提示字段(`ls`、菜单、备份明文头里那个)永远是 `头8…尾4`、短于 13 位只打头 4 位 —— 那几个位置都不是密文。
 
 ## SSH 私钥
 
@@ -197,7 +257,7 @@ keyland jobs run [--now TS]   # 把到点的 job 立刻跑一遍
 
 两类：
 
-- **`expiry-scan`（6 小时一轮）**：按 `expires_at` 在 **还剩 7 天 / 还剩 1 天 / 已经过期** 三档上各提醒一次。发过没发过记在库的 `meta` 表里，所以不刷屏；**去重的键里带着到期时间**，把 `--expires` 往后改（续期）等于换个键，会重新提醒。提醒的内容只有名字与相对时间，永远没有值 —— 通知会进通知中心，那儿别的 app 也看得见。
+- **`expiry-scan`（6 小时一轮）**：按 `expires_at` 在 **还剩 7 天 / 还剩 1 天 / 已经过期** 三档上各提醒一次。发过没发过记在库的 `meta` 表里，所以不刷屏；**去重的键里带着到期时间**，把到期时间往后改（`keyland expires NAME --expires …`）等于换个键，会重新提醒。提醒的内容只有名字与相对时间，永远没有值 —— 通知会进通知中心，那儿别的 app 也看得见。
 - **`backup-prune`（一周一轮）**：把 `.klb` 按保留数剪掉（本地 14 份、iCloud 7 份，删的都是最旧的）。它只是把 `keyland backup` 已经在做的清理按时跑一遍，**不会自己发起备份** —— 备份要口令，把口令存在机器上等着自动备份等于把备份的边界拆掉。
 
 实跑（一个 5 条条目、其中 2 条到期要留意的库）：
@@ -227,4 +287,4 @@ $ keyland jobs run
 
 ## 还没实现的命令
 
-`keyland run`（往子进程注入 env）、`keyland import …`、`keyland history`、token 生成器 —— 都不存在，现在跑会当成未知子命令报错。计划见 [roadmap.md](roadmap.md)。
+`keyland run`（往子进程注入 env）、`keyland import …` —— 都不存在,现在跑会当成未知子命令报错。计划见 [roadmap.md](roadmap.md)。

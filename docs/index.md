@@ -47,6 +47,7 @@ alias keyland="$PWD/.build/release/keyland"      # 或者拷到 /opt/homebrew/bi
 
 keyland init                                     # 建库 + KEK 进钥匙串 + default 项目
 printf 'ghp_你的token' | keyland add GITHUB_TOKEN --stdin --project work --expires 2027-03-01
+keyland add API_KEY --format hex32 --project work            # 自家用的 key：现造一条直接入库，不打屏
 keyland add id_work --kind ssh_key --value-from-file ~/.ssh/id_ed25519 --project work
 ssh-keygen -y -f ~/.ssh/id_ed25519 > /tmp/id_work.pub
 keyland verify ssh --name id_work --project work --pub /tmp/id_work.pub   # 三方指纹一致才算存对
@@ -71,6 +72,7 @@ keyland backup --gen-passphrase                  # 抄下那条一次性口令
 | 给官方 CLI 读 | `infisical secrets-manager secrets export / run --domain=http://127.0.0.1:<port>` 拿到的是我们库里的值 |
 | 整库备份 | `keyland backup` 出 `.klb`（PBKDF2-HMAC-SHA512 60 万轮或本机 KEK）；换机器 `restore` 先逐条校验再写库，动手前自动留一份 pre-restore。口令可顺手托管进钥匙串，同机恢复不再问（`--no-keychain` 关掉） |
 | 菜单栏 | `keyland ui run`：列表 / 打字搜索 / 点一行复制（默认 15 秒后清剪贴板，且只在内容仍是自己时清），到期条目单列一组标"还剩 3 天 / 已过期 2 天"；`ui dump` 是没 GUI 时看的同一份数据 |
+| token 生成与轮换 | 本地能造的四类（`hex32`/`github-webhook`/`base64url32`/`base62-40`）用 `keyland gen` / `add --format` 现造、`rotate` 换新（旧值进 `item_history`，`history` 看版本）；GitHub PAT、AWS、Stripe、JWT 只校验形状不生成，粘贴截断当场就报；`keyland expires` 改到期时间不涨版本 |
 | 到期提醒与定期清理 | 常驻进程里 30 秒 tick 扫 `job` 表：还剩 7 天 / 1 天 / 已过期 各提醒一次（不刷屏，续期后重新提醒），备份按保留数剪（本地 14、云端 7）；`keyland jobs ls \| run` 手跑 |
 | 审计 | 每次 `reveal / export / verify / 签名 / 备份 / 恢复 / 读托管口令` 落一行，只记指纹、字节数、文件名、口令来源，不记明文也不记口令 |
 | 导出 | `keyland export ssh` 落成 `0600` 文件（已存在就拒绝），可选顺手 `ssh-add --apple-use-keychain` |

@@ -50,6 +50,8 @@ $ printf 'ghp_demo_1122334455667788' | keyland add GITHUB_TOKEN --stdin --projec
 
 值有三种来源:`--stdin`、`--value-from-file PATH`、`--value-from-env VAR`。别把密钥写在命令行参数里——`ps` 看得见,shell 历史也留着一份。`--expires` 按**本机时区**的零点算,`2027-03-01` 就是你那儿的 3 月 1 号 00:00。
 
+自家要用的 key 可以让 keyland 现造一条(`keyland add API_KEY --format hex32`,值不进 argv 也不打屏);从别人那儿粘来的可以加 `--format` 让它校验形状,少复制几位当场就报。哪些种类能造、哪些只能校验:`keyland gen ls`。
+
 ```
 $ keyland ls
 KIND     PROJECT  ENV  NAME          HINT                                                SIZE                          UPDATED

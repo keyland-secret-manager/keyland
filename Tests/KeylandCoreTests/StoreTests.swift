@@ -117,6 +117,23 @@ final class StoreTests: XCTestCase {
         XCTAssertEqual(hist.map(\.version), [7, 6, 5])
     }
 
+    /// 只改到期时间不该产生新版本：值没变，历史里多存一份一模一样的密文会把真正该留的旧值
+    /// 挤出 retain 窗口，还会把这条的"轮换过几次"报虚。
+    func testSetExpiryMovesTheDateWithoutTouchingTheValue() throws {
+        let vault = try makeVault(makePaths())
+        let item = try vault.addItem(slug: "default", kind: .token, name: "EXP", value: Data("v1".utf8),
+                                     expiresAt: 1_800_000_000)
+        let moved = try vault.setExpiry(item: item, to: 1_900_000_000)
+        XCTAssertEqual(moved.version, 1, "改个日期不该算一次版本")
+        XCTAssertEqual(moved.expiresAt, 1_900_000_000)
+        XCTAssertEqual(try vault.plaintext(of: moved), Data("v1".utf8))
+        XCTAssertTrue(try vault.history(itemId: item.id).isEmpty, "item_history 里不该多一条重复密文")
+
+        let cleared = try vault.setExpiry(item: moved, to: nil)
+        XCTAssertNil(cleared.expiresAt)
+        XCTAssertEqual(cleared.version, 1)
+    }
+
     /// 有人直接改库文件里的密文 → 必须炸，不能返回垃圾。
     func testTamperedRowInDBFails() throws {
         let paths = makePaths()

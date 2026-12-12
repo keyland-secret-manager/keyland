@@ -88,6 +88,12 @@ func iso(_ ts: Int) -> String {
     return f.string(from: Date(timeIntervalSince1970: TimeInterval(ts)))
 }
 
+/// 调用方有没有从外头给值。一个都没给、而 `--format` 又是本地能造的那一类，`add` 就现造一条 ——
+/// 这样"生成 + 入库"是一条命令走完的，值不必经过 argv、也不必落终端。
+func hasValueSource(_ p: ParsedArgs) -> Bool {
+    p.flag("value-from-env") != nil || p.flag("value-from-file") != nil || p.bool("stdin")
+}
+
 func readValue(_ p: ParsedArgs) -> Data {
     var data: Data
     if let envName = p.flag("value-from-env") {
@@ -111,6 +117,17 @@ func readValue(_ p: ParsedArgs) -> Data {
         data.removeLast()
     }
     return data
+}
+
+/// 按 `--project` / `--env` 找到那一条，找不到就把话说清楚。`rotate` / `history` / `expires` 共用。
+func needItem(_ vault: Vault, _ p: ParsedArgs, name: String) -> Item {
+    let found: Item?
+    do { found = try vault.item(slug: projectSlug, name: name, environment: p.flag("env")) }
+    catch { fail("查 \(name) 失败：\(error)") }
+    guard let found else {
+        fail("\(projectSlug) 里没有 \(name)（keyland ls 看全列表；同名不同环境用 --env 指定）")
+    }
+    return found
 }
 
 /// 只看调用方**显式**给的口令来源(env / 文件 / stdin),不给就返回 nil —— 不提示、不报错、不读 tty。
@@ -189,17 +206,35 @@ func printSSHStatus() {
     }
 }
 
+/// 终端里中日韩与全角标点占两列、组合符号占零列。按 `count` 补空格的话，
+/// 中英混排的表（`gen ls`、`audit` 的 detail）就参差不齐。
+func displayWidth(_ s: String) -> Int {
+    var w = 0
+    for u in s.unicodeScalars {
+        switch u.value {
+        case 0x0300...0x036F, 0x200B: break // 组合重音、零宽空格
+        case 0x1100...0x115F, 0x2E80...0x303E, 0x3041...0x33FF, 0x3400...0x4DBF,
+             0x4E00...0x9FFF, 0xA000...0xA4CF, 0xAC00...0xD7A3, 0xF900...0xFAFF,
+             0xFE30...0xFE6F, 0xFF00...0xFF60, 0xFFE0...0xFFE6, 0x1F300...0x1FAFF,
+             0x20000...0x2FFFD:
+            w += 2
+        default: w += 1
+        }
+    }
+    return w
+}
+
 func columnar(_ rows: [[String]]) -> String {
     guard let first = rows.first else { return "" }
     var widths = [Int](repeating: 0, count: first.count)
     for r in rows {
         for (i, c) in r.enumerated() where i < widths.count {
-            widths[i] = max(widths[i], c.count)
+            widths[i] = max(widths[i], displayWidth(c))
         }
     }
     return rows.map { r in
         zip(r, widths).enumerated().map { i, pair in
-            i == widths.count - 1 ? pair.0 : pair.0.padding(toLength: pair.1, withPad: " ", startingAt: 0)
+            i == widths.count - 1 ? pair.0 : pair.0 + String(repeating: " ", count: max(0, pair.1 - displayWidth(pair.0)))
         }.joined(separator: "  ")
     }.joined(separator: "\n")
 }
@@ -243,9 +278,11 @@ keyland — macOS 原生 SSH 密钥 / token 保管器（M3）
   keyland project add SLUG [--name 名字]         建项目
   keyland project ls                            列项目
   keyland add NAME --project SLUG [--kind token|ssh_key|secret]
-                    (--value-from-env V | --value-from-file P | --stdin)
+                    (--value-from-env V | --value-from-file P | --stdin | --format 本地可造的种类)
                     [--hint 指纹] [--expires YYYY-MM-DD] [--strip-trailing-newline]
                     --kind ssh_key 会当场解析私钥并自动记 SHA256 指纹（推不出就警告）
+                    --format 顺带校验形状（粘贴截断当场报错，--force 才放行）；
+                    不给值而该种类本地能造，就现造一条存进去（值不落 argv 也不打屏）
   keyland ls [--project SLUG] [--env ENV] [--kind K]   列条目（不解密，只显示指纹/长度）
   keyland add NAME --env ENV                     存进某个环境（默认 dev）
   keyland get NAME [--project SLUG] [--env ENV] [--out PATH] 取明文（stdout 原样字节，不加换行）
@@ -291,6 +328,14 @@ keyland — macOS 原生 SSH 密钥 / token 保管器（M3）
                                                 打印出来的（真通知要跑打包好的 Keyland.app）；
                                                 到期扫描 6 小时一轮、备份清理一周一轮，
                                                 7 天 / 1 天 / 已过期 三档各提醒一次，不刷屏
+
+token 的形状、生成与轮换：
+  keyland gen ls                                有哪些种类、谁能造、各是干什么的
+  keyland gen TYPE [--count N]                  现造一条打到 stdout（provider 签发的会拒绝并说明为什么）
+  keyland rotate NAME [--format TYPE]           换一条新的盖上（旧值进 item_history；只允许本地能造的那几类）
+  keyland history NAME [--env ENV]              这一条被换下来过哪些版本（版本、时间、原因；值不外泄）
+  keyland expires NAME --expires YYYY-MM-DD | --clear
+                                                改到期时间（到期提醒按新时间重新发一遍）
 
 当 OpenSSH 的 agent 用（库里 kind=ssh_key 的 ed25519 条目）：
   keyland serve &                                 # 或 keyland agent install
@@ -601,8 +646,49 @@ func dispatch() throws {
         guard let kind = ItemKind(rawValue: kindRaw) else {
             fail("kind 只能是 \(ItemKind.allCases.map { $0.rawValue }.joined(separator: "/"))")
         }
-        let value = readValue(args)
+        // --format 有两种用法：值从外头来时校验形状（粘贴截断当场就报错），
+        // 没给值而该种类本地能造时现造一条。
+        let format: TokenFormat?
+        if let raw = args.flag("format") {
+            guard let found = Tokens.find(raw) else { fail("--format 不认识：\(raw)（keyland gen ls 看有哪些）") }
+            format = found
+        } else {
+            format = nil
+        }
+        let value: Data
+        var generated = false
+        if hasValueSource(args) {
+            value = readValue(args)
+        } else if let f = format {
+            guard f.make != nil else {
+                fail("\(f.label) 是\(f.issuer.label)，本地造不出来。把现成的那条粘进来："
+                     + "printf '…' | keyland add \(name) --format \(f.id) --stdin")
+            }
+            do { value = Data(try Tokens.generate(as: f.id).utf8) }
+            catch let e as RotationError { fail(e.description) }
+            generated = true
+        } else {
+            fail("得给值：--value-from-env NAME / --value-from-file PATH / --stdin，"
+                 + "或者 --format 一个本地能造的种类（keyland gen ls）")
+        }
         var hint = args.flag("hint")
+        let text = String(bytes: value, encoding: .utf8)
+        if let f = format {
+            guard let text else { fail("\(f.label) 得是 UTF-8 文本，这条不是") }
+            if let problem = f.check(text) {
+                if generated { fail("内部错误：刚造出来的值形状对不上：\(problem)") }
+                if args.bool("force") {
+                    note("形状对不上，你说 --force 就照存：\(problem)")
+                } else {
+                    fail("\(f.label) 形状对不上：\(problem)\n  确认这条就是要存的那条，就加 --force")
+                }
+            }
+            if hint == nil { hint = f.hint(text) }
+        } else if kind != .sshKey, !generated, let text, let guess = Tokens.infer(text) {
+            // 认得出来就顺手填提示字段，但要说清是"认出来的"而不是用户给的
+            if hint == nil { hint = guess.hint(text) }
+            note("形状像是 \(guess.id)（\(guess.issuer.label)），提示字段填 \(hint ?? "-")；不对就 --hint 自己写或 --format 指定")
+        }
         if kind == .sshKey {
             let parsed: ParsedSSHKey
             do {
@@ -631,6 +717,9 @@ func dispatch() throws {
         let item = try vault.addItem(slug: projectSlug, kind: kind, name: name, value: value, hint: hint,
                                      expiresAt: expires, environment: environment, actor: "cli:uid\(getuid())")
         out("已存 \(item.projectSlug)/\(item.environment)/\(item.kind.rawValue)/\(item.name) v\(item.version)（\(value.count) B）")
+        if generated {
+            out("  值是现造的，没打在这儿（打了就进终端回滚与 shell history）：keyland get \(name)")
+        }
 
     case "ls":
         let vault = openVault()
@@ -806,6 +895,88 @@ func dispatch() throws {
             } else {
                 out("没什么可收回：这把本来就不在 unlock 状态（没口令的 key 一直可签）")
             }
+        }
+
+    case "gen":
+        // token 的形状表在 KeylandCore/Tokens.swift：本地能造的那些（自家 key、webhook secret、
+        // 随机口令）与"只有对方签发才有用"的那些（GitHub / AWS / Stripe / JWT）分开，
+        // 后者给值时只校验形状，绝不假装生成一条废品存进库。
+        if args.positional.isEmpty || args.positional.first == "ls" {
+            var rows = [["FORMAT", "谁能造", "干什么用"]]
+            for f in Tokens.all { rows.append([f.id, f.issuer.label, f.usage]) }
+            out(columnar(rows))
+            out("本地能造的那些：keyland add NAME --format <FORMAT>（不给值就现造一条，值不落 argv 也不打屏）")
+            out("「××才能签发」的那些：只能把对方给的那条存进来，--format 会顺手校验形状：")
+            out("  printf 'ghp_…' | keyland add GITHUB_TOKEN --stdin --format github-pat")
+        } else {
+            let id = args.positional.first!
+            guard Tokens.find(id) != nil else { fail("token 种类不认识：\(id)（keyland gen ls）") }
+            let count = Int(args.flag("count") ?? "1") ?? 0
+            guard count >= 1, count <= 20 else { fail("--count 要 1-20") }
+            do {
+                for _ in 1...count { out(try Tokens.generate(as: id)) }
+            } catch let e as RotationError { fail(e.description) }
+            note("打出来的值会留在终端回滚里；直接入库用 keyland add NAME --format \(id)（不打出来）")
+        }
+
+    case "rotate":
+        let name = args.need(0, "条目名")
+        let vault = openVault()
+        let item = needItem(vault, args, name: name)
+        let current = try vault.reveal(item: item, actor: "cli:uid\(getuid())")
+        guard String(bytes: current, encoding: .utf8) != nil else {
+            fail("这一条的值不是 UTF-8 文本，认不出是哪种 token；给 --format 指明要换成哪一类")
+        }
+        let format: TokenFormat
+        if let raw = args.flag("format") {
+            guard let found = Tokens.find(raw) else { fail("--format 不认识：\(raw)（keyland gen ls）") }
+            format = found
+        } else if let guess = Tokens.infer(String(decoding: current, as: UTF8.self)) {
+            format = guess
+        } else {
+            fail("认不出这一条现在是哪种 token（开头「\(String(decoding: current.prefix(8), as: UTF8.self))」）；"
+                 + "用 --format 指定，看 keyland gen ls")
+        }
+        let next: String
+        do { next = try Tokens.generate(as: format.id) }
+        catch let e as RotationError { fail(e.description) }
+        let updated = try vault.update(item: item, to: Data(next.utf8), reason: "轮换（\(format.id)）",
+                                       actor: "cli:uid\(getuid())")
+        out("\(item.name) v\(item.version) → v\(updated.version)：新值按 \(format.id) 的形状盖上去了")
+        out("  旧值还在 item_history 的第 \(item.version) 版里（也是密文）：keyland history \(name)")
+        out("  用它的那边（自家服务的配置、webhook 设置…）也得换成新值 —— 旧值在那边并没失效")
+
+    case "history":
+        let name = args.need(0, "条目名")
+        let vault = openVault()
+        let item = needItem(vault, args, name: name)
+        let versions = try vault.history(itemId: item.id)
+        if versions.isEmpty {
+            out("\(item.name) 没被换过：还是 v\(item.version)（\(iso(item.createdAt)) 存进来的）")
+        } else {
+            var rows = [["VERSION", "什么时候", "为什么"]]
+            for (v, ts, reason) in versions { rows.append(["v\(v)", iso(ts), reason ?? "-"]) }
+            out(columnar(rows))
+            out("现在生效的是 v\(item.version)；每条最多留 \(Vault.defaultRetainedVersions) 版旧值"
+                + "（库里 meta 的 retain_versions 可调，旧版都是密文）")
+        }
+
+    case "expires":
+        let name = args.need(0, "条目名")
+        let vault = openVault()
+        let item = needItem(vault, args, name: name)
+        var ts: Int?
+        if !args.bool("clear") {
+            guard let raw = args.flag("expires") else {
+                fail("得给 --expires YYYY-MM-DD，或者 --clear 让它不再过期")
+            }
+            guard let parsed = parseDate(raw) else { fail("--expires 要 YYYY-MM-DD，例 2027-01-31") }
+            ts = parsed
+        }
+        let updated = try vault.setExpiry(item: item, to: ts, actor: "cli:uid\(getuid())")
+        out("\(item.name) 的到期时间：\(ts.map { iso($0) } ?? "不再过期")")
+        if ts != nil {
+            out("  到期提醒按新时间重来：还剩 7 天 / 1 天 / 已过期 各一次，旧那份去重记录挡不住它")
         }
 
     case "audit":
