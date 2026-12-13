@@ -5,6 +5,12 @@ import KeylandCore
 // 进程一进来就把 umask 设成 0077：vault.db、-wal、-shm、导出文件都不该给别人读。
 umask(0o077)
 
+/// 跑在 `.app` 里吗（双击、`open`、launchd 起的都是）。`Bundle.main` 会从
+/// `Keyland.app/Contents/MacOS/keyland` 往上认到 bundle，所以 launchd 直接指内层二进制也算 ——
+/// 这一点要紧：通知授权认的就是 bundle id，`keyland agent install --executable …/Contents/MacOS/keyland`
+/// 装的开机启动因此也能发真通知。
+let bundled = Bundle.main.bundleIdentifier != nil
+
 func fail(_ msg: String) -> Never {
     FileHandle.standardError.write(Data("keyland: \(msg)\n".utf8))
     exit(2)
@@ -12,6 +18,10 @@ func fail(_ msg: String) -> Never {
 
 func note(_ msg: String) {
     FileHandle.standardError.write(Data("keyland: \(msg)\n".utf8))
+    // 从 Finder 双击起来的进程 stderr 是 /dev/null，那些提示就人间蒸发了。bundle 里额外走一次
+    // 统一日志：`log show --predicate 'process == "keyland"' --last 5m` 看得见。
+    // 只给 note 加，不给 out 加 —— out 是数据通道，里面可能正是明文值，统一日志别人也读得到。
+    if bundled { NSLog("keyland: %@", msg) }
 }
 
 func out(_ s: String) {
@@ -19,7 +29,7 @@ func out(_ s: String) {
 }
 
 let boolFlags: Set<String> = ["stdin", "help", "strip-trailing-newline", "force", "ssh-add", "ssh-add-plain",
-                              "print-env", "rotate"]
+                              "print-env", "rotate", "send"]
 
 struct ParsedArgs {
     var positional: [String] = []
@@ -299,6 +309,9 @@ keyland — macOS 原生 SSH 密钥 / token 保管器
 菜单与到期：
   keyland ui run [--copy-ttl 15] [--port N] [--tick 30] [--log-file PATH]
                                                 菜单栏(列表/搜索/复制)+ 就地起 agent：它就是 serve 的宿主
+  keyland ui notify [--send]                    通知为什么没来：有没有 bundle、系统认不认这个 bundle id、
+                                                授权到哪一步、横幅与声音怎么设的。--send 发一条真通知。
+                                                只有打包后的 app 里那份可执行文件问得出（终端里那个没 bundle）
   keyland ui dump [--json] [--query Q] [--now TS] [--ssh]
                                                 菜单栏的 view-model，没 GUI 也能看；CI 靠它验收
   keyland ui smoke [--open] [--query Q] [--click NAME] [--print-menu]
@@ -348,7 +361,15 @@ token 的形状、生成与轮换：
 环境变量：KEYLAND_HOME 换数据目录；KEYLAND_INSECURE_KEK_FILE 把 KEK 存文件（仅开发）。
 """
 
-let argv = Array(CommandLine.arguments.dropFirst())
+// 双击 .app 时 LaunchServices 不传子命令，`CommandLine.arguments` 就只有可执行文件自己。
+// 裸二进制里"没参数"= 打帮助；bundle 里什么都不做会让人以为程序坏了 —— 双击的意义就是
+// "把 agent 和菜单栏起起来"。认 bundle 而不是认某个旗，这样 `open`、Finder、launchd 行为一致。
+let argv: [String]
+if CommandLine.arguments.dropFirst().isEmpty, bundled {
+    argv = ["ui", "run"]
+} else {
+    argv = Array(CommandLine.arguments.dropFirst())
+}
 let command = argv.first ?? "help"
 let args = parseArgs(Array(argv.dropFirst()))
 let paths = VaultPaths.resolve()
@@ -1265,6 +1286,10 @@ func dispatch() throws {
 
     case "ui":
         let sub = args.positional.first ?? "dump"
+        if sub == "notify" {
+            // 只有 bundle 里的进程问得出这个问题，所以入口是 app 里那份可执行文件，不是终端里那个
+            NotifyCheck.run(send: args.bool("send"))
+        }
         if sub == "run" {
             // 菜单栏就是 serve 的宿主（§2）：一个进程里既有三条 accept 线程也有 NSStatusItem。
             let logPath = attachLogFile(args.flag("log-file"))
@@ -1276,8 +1301,9 @@ func dispatch() throws {
             guard ttl >= 0 else { fail("--copy-ttl 要的是秒数（0 = 不清剪贴板）") }
             let controller = MenuBarController(vault: rt.vault, keyring: rt.keyring, service: rt.service,
                                               dataDir: paths.dir, copyTTL: ttl)
-            out("菜单栏起来了：http://127.0.0.1:\(rt.service.boundPort)　UDS \(paths.agentSocketURL.path)")
-            out("图标在屏幕右上角；Ctrl-C 或菜单里「退出」停。SSH_AUTH_SOCK：eval \"$(keyland ssh-sock --print-env)\"")
+            // 这两行是状态不是数据，走 note：双击起来的 app 没有 stdout，走 out 就等于没写
+            note("菜单栏起来了：\(AgentService.loopbackURL(port: rt.service.boundPort))　UDS \(paths.agentSocketURL.path)")
+            note("图标在屏幕右上角；Ctrl-C 或菜单里「退出」停。SSH_AUTH_SOCK：eval \"$(keyland ssh-sock --print-env)\"")
             let tick = tickSeconds(args.flag("tick"))
             try rt.service.onWork { try rt.jobs.prepare() }
             attachJobTick(rt.jobs, service: rt.service, interval: tick, logPath: logPath)

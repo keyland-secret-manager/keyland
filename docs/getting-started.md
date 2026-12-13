@@ -139,6 +139,30 @@ infisical secrets-manager run --domain=$INFISICAL_URL_NO_UPDATE --projectId=work
 
 细节与"哪些命令永远用不了"在 [infisical-compat.md](infisical-compat.md)。
 
+## 打成 app（真通知要它）
+
+到期提醒那套代码在裸二进制里只能往日志里打印：`UNUserNotificationCenter` 在没有 bundle identifier 的进程里连实例都给不出来。打包不改一行代码，只是让它跑在有身份的地方。
+
+```zsh
+Scripts/build-app.sh                      # dist/Keyland.app：release 构建 + Info.plist + 图标 + ad-hoc 签名 + 注册
+open dist/Keyland.app                     # 双击也一样 —— 没有参数就是"起 agent + 起菜单栏"
+dist/Keyland.app/Contents/MacOS/keyland ui notify    # 通知到底通不通、授权停在哪一格
+```
+
+三个坑，都是实测踩到的：
+
+1. **打完得注册**。脚本已经替你做了 `lsregister -f`；手工把 `.app` 挪走之后要再来一次，否则 `requestAuthorization` 直接回「Notifications are not allowed for this application」——**连授权框都不弹**，看着像程序坏了。
+2. **授权只有一次**。第一次跑弹的那个框点了「不允许」（或者没注册被系统代拒），之后只能去 系统设置 › 通知 › keyland 打开，命令行改不了。`ui notify` 会告诉你现在停在哪一格。
+3. **ad-hoc 签名照样会重弹钥匙串**。`codesign -s -` 够跑够发通知，但每次重编译 CDHash 都变，登录钥匙串会重新问一次授权。这条要等 Developer ID 签名才消失：`Scripts/build-app.sh --identity "Developer ID Application: …"`，再 `xcrun notarytool submit`。
+
+装成开机启动（headless，没有菜单栏，但进程还在 bundle 里，所以通知是真的）：
+
+```zsh
+keyland agent install --executable "$PWD/dist/Keyland.app/Contents/MacOS/keyland"
+```
+
+`open` 起来的那份和 launchd 起的那份只能活一个 —— 数据目录上的锁是被独占的，第二个会明确告诉你"这个数据目录已经有 agent 在跑了"，不会静默抢。
+
 ## 想换个目录试
 
 `KEYLAND_HOME` 换数据目录(钥匙串账号跟着变,主密钥不共用):

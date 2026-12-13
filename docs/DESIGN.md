@@ -177,7 +177,7 @@ infisical secrets-manager run --domain=$INFISICAL_URL_NO_UPDATE --projectId=defa
 - **行内容**：`kind / name / publicHint / environment / 字节数 / 到期状态`。字节数用 `Item.valueByteCount`（密文长度减 16 B tag），**列表全程不解密**。
 - **到期只看 `item.expiresAt`**（unix 秒，NULL = 永不过期）：`expired` < now，`dueSoon` ≤ now + 7 d。判定与格式化只有 `Expiry.state(_:now:)` 一处，UI 和定期 job 共用，别各写一份。`rotation_due_at` 库里恒 NULL（`Vault.addItem` 根本不收这字段，见 `Backup.swift:299`），所以 UI 不显示它 —— 要么补 CLI 开关要么删列，记在 §13。
 - **复制** = `vault.reveal(item:actor:"menu")` ⇒ 进 `audit` 表，actor 新值 `menu`（与 `cli:uidN` / `ssh-agent` / `restore` 并列）。`NSPasteboard` 没有系统级"到点自动清"，所以自己起定时器，`changeCount` 还是我们的时候才 `clearContents()`（否则会把用户后来复制的东西清掉）；同时按社区约定附一条 `org.nspasteboard.ConcealedType`，免得别的剪贴板管理器把密码当普通内容归档。
-- **通知**走 `UNUserNotificationCenter`，而它**硬要求 bundle identifier**（非 bundle 进程拿不到授权），所以裸二进制里这条就是不可用：`ui run` 在菜单里明写一行"通知不可用"，`serve` 与 `keyland jobs run` 把该发的打印出来（launchd 下落在 `agent.log`），不做静默 no-op。提醒由 `Jobs.swift` 的定期 job 触发 —— **没用 launchd `StartCalendarInterval`**（§12 原来的想法）：`serve` / `ui run` 本来就是唯一常驻进程，进程内 30 秒 tick 扫 `job` 表（§2）比多装一个 LaunchAgent 少一处状态，`keyland serve --tick N` 还能把 tick 调短好验收。到期分三档（还剩 7 天 / 还剩 1 天 / 已过期）各提醒一次，发过没发过记在 `meta` 表里，不刷屏；**键里带着 `expires_at`**，所以把到期时间往后改（续期）等于换个键，会重新提醒。提醒的内容只有名字与相对时间，永远没有值。插件钩子那套（用户提过的 install/uninstall 与续期 hook）在 M5，这块只把"到期"当一种健康检测喂给它。
+- **通知**走 `UNUserNotificationCenter`，而它**硬要求 bundle identifier**（非 bundle 进程拿不到授权；而且 bundle 还得先 `lsregister -f` 注册进 LaunchServices —— 没注册时 `requestAuthorization` 直接回「Notifications are not allowed for this application」，连授权框都不弹，实测）。三种"通知没来"的表现完全一样：没打包、没注册、用户点了不允许，所以 `keyland ui notify` 挨个问一遍（bundle id / 授权状态 / 横幅与声音），`--send` 发一条真通知走同一条路，所以裸二进制里这条就是不可用：`ui run` 在菜单里明写一行"通知不可用"，`serve` 与 `keyland jobs run` 把该发的打印出来（launchd 下落在 `agent.log`），不做静默 no-op。提醒由 `Jobs.swift` 的定期 job 触发 —— **没用 launchd `StartCalendarInterval`**（§12 原来的想法）：`serve` / `ui run` 本来就是唯一常驻进程，进程内 30 秒 tick 扫 `job` 表（§2）比多装一个 LaunchAgent 少一处状态，`keyland serve --tick N` 还能把 tick 调短好验收。到期分三档（还剩 7 天 / 还剩 1 天 / 已过期）各提醒一次，发过没发过记在 `meta` 表里，不刷屏；**键里带着 `expires_at`**，所以把到期时间往后改（续期）等于换个键，会重新提醒。提醒的内容只有名字与相对时间，永远没有值。插件钩子那套（用户提过的 install/uninstall 与续期 hook）在 M5，这块只把"到期"当一种健康检测喂给它。
 
 ### 6.3 MCP 面（M5-2，`MCP.swift` + `MCPTools.swift`）
 
@@ -256,7 +256,7 @@ INFERENCE 工作量：M0–M2 全职 2–3 周；M3 +1–2 周（agent 协议 + 
 - SQLite：`systemLibrary` target `CSQLite`（`link "sqlite3"`，SDK 自带 `sqlite3.h`），不引 GRDB。
 - HTTP：`Network.framework` `NWListener` + 自己写 HTTP/1.1 解析（我们只收 `Content-Length` 的定长体，不支持 chunked 请求；响应 `Connection: close`，避免 keep-alive 状态机）。
 - 加密：`CryptoKit`（`AES.GCM`、`HKDF`、`Curve25519.Signing`、`P256/P384/P521`、`ChaChaPoly`）。**Apple 的 CryptoKit 没有 PBKDF2/Argon2** ⇒ 备份口令派生走 `CommonCrypto` 的 `CCKeyDerivationPBKDF`（`kCCPBKDF2` + `kCCPRFHmacAlgSHA512`，`Backup.swift:115`），系统库零依赖，`Cipher.swift` 本来就在用它 —— 已定，不引 `swift-crypto`。另一条不相干的：OpenSSH 私钥口令要的是 `bcrypt_pbkdf`（Blowfish 版，CommonCrypto 也没有），自己实现在 `BcryptPBKDF.swift`，P/S 表从 OpenSSH `openbsd-compat/blowfish.c` 机器抽取。
-- 打包：SwiftPM `release` 构建 → 脚本组装 `.app`（`Contents/MacOS/keyland` + `Info.plist`(`LSUIElement`) + `Resources/`）→ `codesign` → `notarytool`。Homebrew cask 后续（本地先 `brew install --HEAD` 不做）。最低系统：macOS 14（`AES.GCM`/`HKDF` 10.15+ 就够，但 NWListener/通知/CI 目标取新）。
+- 打包（已落地，`Scripts/build-app.sh`）：SwiftPM `release` 构建 → 拼 `.app`（`Contents/MacOS/keyland` + `Info.plist`(`LSUIElement`, `com.keyland.app`) + `Resources/AppIcon.icns`）→ `codesign`（默认 ad-hoc，`--identity` 换成 Developer ID）→ `lsregister -f` → 可选 `--install` 装进 `/Applications`。图标是 `Scripts/make-icon.swift` 现画的：站点那份 logo 是线稿（`stroke-width:1.6`），放大成 512 就是透明底上一条细线，所以在 Dock / 通知横幅里几乎看不见 —— AppIcon 换成深色方砖 + 白色钥匙，几何还是 logo 那一套。版本号只有一处真值（`AgentRouter.version`），脚本让二进制自己报，不抄第二份。。Homebrew cask 后续（本地先 `brew install --HEAD` 不做）。最低系统：macOS 14（`AES.GCM`/`HKDF` 10.15+ 就够，但 NWListener/通知/CI 目标取新）。
 
 ## 13. 风险与未决
 
@@ -400,3 +400,7 @@ M3 验收（真跑过。OrbStack 里 `alpine + openssh` 的 sshd 听 `127.0.0.1:
 **M5-2（2026-12-13）**：MCP 服务（见 §6.3）+ `skills/keyland/SKILL.md`（只有 shell 的 agent 用的那份说明书）。测试 21 例（`MCPTests`），盯的是发现不了的错：各种响应里搜不到明文、`item_get` 默认拒且不写 `reveal` 审计、开关打开后审计是 `mcp:claude`、通知不回话、"没有这个工具"是 `-32602` 而工具失败是 `isError`。端到端真跑过：真进程 stdin→stdout 六问六答（通知那轮 stdout 不出声）、stderr 只有两行日志、`--allow-reveal` 开与关的取文明文对照、`mcp --print-config` 的 `command` 是绝对路径且带上 `KEYLAND_HOME`。
 
 踩到的一条：`readLine` 只有 `strippingNewline:` 参数，没有 `separator:`/`encoding:`（想当然写了 stdio 分行的签名，编译期就炸，省了一次运行时调查）。
+
+**M6-1 打包（2026-12-13）**：`Scripts/build-app.sh` + `Scripts/make-icon.swift` 出 `dist/Keyland.app`（`com.keyland.app`、`LSUIElement`、图标、ad-hoc 签名、`lsregister`，`--install` 进 `/Applications`，`--identity` 留给 Developer ID）。入口那条是新增行为：**bundle 里零参数 = `ui run`**（LaunchServices 双击不传子命令，裸二进制里"没参数"是打帮助，bundle 里什么都不做会被当成程序坏了）；`note()` 在 bundle 里额外走一次 `NSLog`（双击起来的进程 stderr 是 /dev/null），`out()` 故意不加 —— 那是数据通道，里面可能就是明文。
+
+实测：零参数起 bundle ⇒ 三条监听 + 菜单栏活了、`job` 排了两项、`--tick` 到点真的跑了解析（日志里「到期扫描：1 条要留意」且**没有**「没有 bundle id」那句 ⇒ 走的是 `UNUserNotificationCenter`）；SIGTERM 之后 port 文件清掉、进程干净退出；`ui notify` 在终端那份上直接拒绝并给出正确解释，在 bundle 里报出 `com.keyland.app` + 授权状态。唯一没法自动化的是那个授权框 —— 系统级弹窗，只能人点（这台机器上第一次因未注册被系统代拒，所以 `ui notify` 现在报"用户关了"，去 系统设置 › 通知 › keyland 打开即可）。

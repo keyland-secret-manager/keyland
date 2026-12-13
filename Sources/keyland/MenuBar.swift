@@ -207,14 +207,12 @@ final class MenuBarController: NSObject, NSMenuDelegate, NSSearchFieldDelegate, 
             catch { return .failure(error) }
         }
 
-        let model: MenuModel
         switch built {
         case .failure(let e):
             let bad = NSMenuItem(title: "读不到库：\(e)", action: nil, keyEquivalent: "")
             bad.isEnabled = false
             menu.addItem(bad)
         case .success(let m):
-            model = m
             if !m.expiring.isEmpty {
                 menu.addItem(header("将到期 / 已过期"))
                 for row in m.expiring { menu.addItem(rowItem(row)) }

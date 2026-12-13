@@ -215,6 +215,9 @@ WHEN                 ACTOR       ACTION  PROJECT  ITEM     KIND     OK  DETAIL
 keyland ui run [--copy-ttl 15] [--port N] [--tick 30]   # 菜单栏 + 就地起 agent（它就是 serve 的宿主）
 keyland ui dump [--json] [--query Q] [--now TS] [--ssh] # 菜单里那份数据，不弹 GUI 也能看
 keyland ui smoke [--open] [--query Q] [--click NAME] [--print-menu] [--stay N] [--copy-ttl S]
+keyland ui notify [--send]                        通知为什么没来：有没有 bundle、系统认不认这个 bundle id、
+                                                  授权到哪一步、横幅与声音怎么设的；--send 发一条真通知。
+                                                  得用打包后的 app 里那份可执行文件问（终端里那个没 bundle id）
 ```
 
 `ui run` 是 serve 的图形宿主：一个进程里既有那三条监听（TCP / `agent.sock` / `ssh.sock`）也有 `NSStatusItem`。别指望"菜单栏连另一个 serve"——同一数据目录只有一个 agent（`flock` 在那儿等着）。图标没有 Dock 位、不进 ⌘Tab；点开是一个搜索框加按项目分组的列表，打字即过滤。
