@@ -245,15 +245,19 @@ public final class JobRunner {
     /// 备份清理的实际动作，测试可以换掉：默认那个会连 iCloud Drive 里的 `keyland/` 一起清，
     /// 谁都不想跑个单测就删掉用户云端真备份。
     private let prune: (Int, Int) throws -> [URL]
+    /// 插件（`keyland plugin ls` 里那些）。空 = 不跑插件侧的健康检查 —— 裸 CLI 与测试都不受影响。
+    private let plugins: [Plugin]
 
     public init(vault: Vault, backups: BackupStore, notifier: any Notifier,
                 log: @escaping (String) -> Void = { _ in },
-                prune: ((Int, Int) throws -> [URL])? = nil) {
+                prune: ((Int, Int) throws -> [URL])? = nil,
+                plugins: [Plugin] = []) {
         self.vault = vault
         self.backups = backups
         self.notifier = notifier
         self.log = log
         self.prune = prune ?? { l, c in try backups.prune(keepLocal: l, keepCloud: c) }
+        self.plugins = plugins
     }
 
     /// 保证该有定时任务的种类都有行；新装的种类当次就跑。
@@ -295,7 +299,23 @@ public final class JobRunner {
                 try vault.setMeta(f.metaKey, String(now))
                 sent += 1
             }
-            return "\(kind.label)：\(watch.count) 条要留意，这次新提醒 \(sent) 条"
+            // 插件的健康检查搭到期扫描这趟车（docs/plugins.md 的说法：到期检测就是健康检查的一个
+            // 钩子，插件的健康检查共用同一个出口 —— 通知）。定期这一侧永远不递明文（Plugins.swift 头）。
+            var healthNote = ""
+            let findings = HealthChecks.run(plugins: plugins, items: items, reason: "expiry-scan") { _ in nil }
+            if !findings.isEmpty {
+                var notified = 0
+                for h in findings {
+                    if let n = h.notification, try vault.metaValue(n.id) == nil {
+                        notifier.deliver([n])
+                        try vault.setMeta(n.id, String(now))
+                        notified += 1
+                    }
+                }
+                let bad = findings.filter { $0.state != .ok }.count
+                healthNote = "；插件健康 \(findings.count) 项（非 ok \(bad) 项，新提醒 \(notified) 条）"
+            }
+            return "\(kind.label)：\(watch.count) 条要留意，这次新提醒 \(sent) 条\(healthNote)"
         case .backupPrune:
             let gone = try prune(BackupRetention.local, BackupRetention.cloud)
             return "\(kind.label)：删掉 \(gone.count) 份最旧的（本地留 \(BackupRetention.local)、"

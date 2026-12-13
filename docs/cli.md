@@ -47,6 +47,18 @@ keyland add NAME (--stdin | --value-from-file PATH | --value-from-env VAR | --fo
 - `--expires` 按本机时区零点计,`ls` 里显示成 `exp 2027-03-01 00:00:00`;过期条目 `ls` 标 `EXPIRED`。到期会提醒(见下面[定期 job](#定期-job)),但**不会自动禁用或删条目** —— 那件事没做,提醒只是通知。
 - `--strip-trailing-newline`:去掉值结尾的换行(从文件读来的 token 常带)。
 
+### 换值：set
+
+```
+keyland set NAME (--stdin | --value-from-env VAR | --value-from-file PATH)
+              [--format TYPE] [--hint TEXT] [--force]
+```
+
+- 把新值盖到已有条目上。`add` 拒绝重名是故意的（别把新条目写到旧名字上），换值走这条。
+- 旧值进 `item_history`（也是密文，`keyland history` 看版本）；提示字段跟着换：`--hint` 说了算，没给但认得出种类就按它的规矩来（头尾几位）。
+- `--format` 校验形状（`--force` 放行）。
+- 这条是插件流程的下半场：[插件](plugins.md) 的 `install` 步骤说"去对方那儿签一条、贴回来"，贴回来走它。
+
 ## 看与取
 
 ```
@@ -289,6 +301,22 @@ $ keyland jobs run
 ```
 
 **真通知要跑打包好的 `Keyland.app`**：`UNUserNotificationCenter` 硬要 bundle identifier，从终端裸跑的 `ui run` / `serve` 拿不到授权。这不是静默 no-op —— `ui run` 在菜单里明写一行"通知不可用"，`jobs run` 与 launchd 下的 agent 则把该发的打印出来（`keyland agent status` 指的那份 `agent.log` 里能看见）。
+
+## 插件
+
+外部脚本挂进来（写法见 [plugins.md](plugins.md)）：
+
+```
+keyland plugin ls                              装了哪些、各管什么种类、能不能跑
+keyland plugin check [NAME]                    逐条验 manifest 与脚本形态，坏了报是哪条
+keyland plugin steps [NAME] [--format TYPE] [--reason R] [--with-value]
+keyland plugin health [--name N] [--notify] [--with-value]
+keyland plugin call NAME HOOK [--name N] [--with-value] [--reason R]
+```
+
+- `rotate` 撞到"只能对方签发"的种类：没装插件给默认步骤（把 `issuer_url` 摆出来 + 要人贴），装了就跑插件的 `install` 钩子。
+- 明文默认不递出去：插件要值得 manifest 的 `needs_value` 里声明 + 命令行 `--with-value`。自动路径（`jobs run`、`serve` 的 tick）**永远不递**。
+- `health` 的 warn/error 走通知（命令行这一侧 = 打印），同一条不刷屏（去重键带 detail，detail 变了再提醒）。
 
 ## 给模型用（MCP）
 

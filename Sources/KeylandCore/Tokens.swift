@@ -21,6 +21,14 @@ public enum TokenIssuer: Sendable, Equatable {
         }
     }
     public var isLocal: Bool { self == .local }
+
+    /// provider 名字 → 去哪儿签/换这一条。没装插件时默认步骤得有句人话可说；
+    /// 插件能做得更细（`install` 钩子就是干这个的）。
+    public static let urls: [String: String] = [
+        "GitHub": "https://github.com/settings/tokens",
+        "AWS": "https://console.aws.amazon.com/iam/home#/security_credentials",
+        "Stripe": "https://dashboard.stripe.com/apikeys",
+    ]
 }
 
 public struct TokenFormat: Sendable {
@@ -33,6 +41,11 @@ public struct TokenFormat: Sendable {
     public let make: (@Sendable () -> String)?
     /// 形状对不对。nil = 对得上；否则一句能照着改的话
     public let check: @Sendable (String) -> String?
+    /// 去哪儿签/换这一条（provider 那类才有）。默认步骤把它摆出来，插件请求里也带着。
+    public var issuerURL: String? {
+        if case .provider(let who) = issuer { return TokenIssuer.urls[who] }
+        return nil
+    }
 
     /// `public_hint` 里放的东西：认得出"是哪一条"就够。整串不该出现在 `ls`、菜单与备份的
     /// 明文头里 —— 提示字段本来就不是密文。

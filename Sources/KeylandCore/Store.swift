@@ -396,7 +396,8 @@ public final class Vault {
     }
 
     @discardableResult
-    public func update(item: Item, to value: Data, reason: String, actor: String = "cli") throws -> Item {
+    public func update(item: Item, to value: Data, reason: String, actor: String = "cli",
+                       hint: String? = nil) throws -> Item {
         let now = Util.now()
         try db.run(
             """
@@ -412,16 +413,19 @@ public final class Vault {
         )
         let newVersion = item.version + 1
         let sealed = try Envelope.seal(plaintext: value, kek: try keys.kek(), itemId: item.id, version: newVersion)
-        try db.run(
-            """
-            UPDATE item SET alg=?, kdf_ver=?, wrapped_dek=?, dek_nonce=?, cipher=?, cipher_nonce=?,
-                            version=?, updated_at=? WHERE id=?
-            """,
-            [
-                .text(sealed.alg), .int(sealed.kdfVer), .blob(sealed.wrappedDEK), .blob(sealed.dekNonce),
-                .blob(sealed.cipher), .blob(sealed.cipherNonce), .int(newVersion), .int(now), .text(item.id),
-            ]
-        )
+        // 提示字段不跟着换就还是旧值的头尾 —— `ls` 与菜单里"认得出是哪一条"那栏从此骗人。
+        // hint 给 nil = 不动它（老调用方行为不变），给了才写。
+        var set = "alg=?, kdf_ver=?, wrapped_dek=?, dek_nonce=?, cipher=?, cipher_nonce=?, version=?, updated_at=?"
+        var binds: [Bind] = [
+            .text(sealed.alg), .int(sealed.kdfVer), .blob(sealed.wrappedDEK), .blob(sealed.dekNonce),
+            .blob(sealed.cipher), .blob(sealed.cipherNonce), .int(newVersion), .int(now),
+        ]
+        if let hint {
+            set += ", public_hint=?"
+            binds.append(.text(hint))
+        }
+        binds.append(.text(item.id))
+        try db.run("UPDATE item SET \(set) WHERE id=?", binds)
         try pruneHistory(itemId: item.id)
         recordAudit(actor: actor, action: AuditAction.update, project: item.projectSlug, item: item.name,
                     kind: item.kind.rawValue, ok: true, detail: "v\(newVersion) \(reason)")

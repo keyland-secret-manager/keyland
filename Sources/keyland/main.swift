@@ -29,7 +29,7 @@ func out(_ s: String) {
 }
 
 let boolFlags: Set<String> = ["stdin", "help", "strip-trailing-newline", "force", "ssh-add", "ssh-add-plain",
-                              "print-env", "rotate", "send"]
+                              "print-env", "rotate", "send", "with-value", "all", "notify"]
 
 struct ParsedArgs {
     var positional: [String] = []
@@ -281,6 +281,9 @@ keyland — macOS 原生 SSH 密钥 / token 保管器
   keyland add NAME --env ENV                     存进某个环境（默认 dev）
   keyland get NAME [--project SLUG] [--env ENV] [--out PATH] 取明文（stdout 原样字节，不加换行）
   keyland rm NAME [--project SLUG] [--kind K]   删
+  keyland set NAME (--stdin | --value-from-env V | --value-from-file P) [--format TYPE] [--hint H]
+                                                 把新值盖到已有条目上（add 拒绝重名是故意的）；
+                                                 旧值进 item_history，--format 顺手校验形状，提示字段跟着换
   keyland export ssh --name NAME [--dest ~/.ssh/NAME] [--force] [--ssh-add|--ssh-add-plain]
   keyland verify ssh --name NAME --pub PATH     拿 OpenSSH 自己算的公钥对指纹
   keyland audit [--limit N]                     谁在什么时候取过什么
@@ -336,6 +339,18 @@ token 的形状、生成与轮换：
   keyland history NAME [--env ENV]              这一条被换下来过哪些版本（版本、时间、原因；值不外泄）
   keyland expires NAME --expires YYYY-MM-DD | --clear
                                                 改到期时间（到期提醒按新时间重新发一遍）
+
+插件（外部脚本挂进来：申请/续期的步骤、健康检查；写法见 docs/plugins.md）：
+  keyland plugin ls                              装了哪些、各管什么种类、能不能跑（问题当场列出来）
+  keyland plugin check [NAME]                    逐条验 manifest 与脚本形态，坏了就报是哪条
+  keyland plugin steps [NAME] [--format TYPE] [--reason R] [--with-value]
+                                                申请/续期的步骤；没装插件就是默认步骤（说去哪儿 + 要人贴）。
+                                                明文默认不递出去：插件要值得 manifest 里声明 + 这里 --with-value
+  keyland plugin health [--name N] [--notify] [--with-value]
+                                                跑插件的健康检查（不给 --name 就整库）；
+                                                --notify 把 warn/error 走通知（命令行这一侧 = 打印）
+  keyland plugin call NAME HOOK [--name N] [--with-value] [--reason R]
+                                                直接调一个钩子，响应原样打出来（写插件时调试用）
 
 给模型与 MCP 客户端用：
   keyland mcp [--allow-reveal]                   stdio 上的 MCP 服务（一行一条 JSON-RPC，客户端拉起子进程）
@@ -444,7 +459,8 @@ func startRuntime(portFlag: String?) -> (vault: Vault, keyring: VaultKeyring, se
     let jobs = JobRunner(vault: vault,
                          backups: BackupStore(paths: paths, installTag: vault.installId ?? ""),
                          notifier: notifier,
-                         log: { note($0) })
+                         log: { note($0) },
+                         plugins: Plugins.discover(paths: paths))
     return (vault, keyring, service, jobs)
 }
 
@@ -500,7 +516,7 @@ private func detachJobTick() {
 /// 子命令都在这下面跑；顶层兜住抛出的错误，别把 Swift 的 fatal error 甩给用户看。
 func dispatch() throws {
     // 多余的位置参数不该被静悄悄忽略：`add ssh X` 会默默存出一个名叫 "ssh" 的条目。
-    let maxPositional = ["export": 2, "verify": 2, "project": 2, "backup": 0, "recovery": 2, "mcp": 0][command] ?? 1
+    let maxPositional = ["export": 2, "verify": 2, "project": 2, "backup": 0, "recovery": 2, "mcp": 0, "plugin": 2][command] ?? 1
     if args.positional.count > maxPositional {
         fail("\(command) 最多 \(maxPositional) 个位置参数，多出来的是「\(args.positional[maxPositional])」（名字用位置参数，其余走 --kind/--name/--value-from-*）")
     }
@@ -973,9 +989,24 @@ func dispatch() throws {
         }
         let next: String
         do { next = try Tokens.generate(as: format.id) }
-        catch let e as RotationError { fail(e.description) }
+        catch let e as RotationError {
+            // 本地造不出来的东西，"换新"的正路是去对方那儿签一条 —— 有插件就问插件怎么去，
+            // 没有就给默认步骤（说去哪儿 + 要人贴）。明文不递出去（value: nil）。
+            let runner = PluginRunner(plugins: Plugins.discover(paths: paths))
+            do {
+                let steps = try runner.installSteps(item: item, format: format, reason: "rotate", value: nil)
+                out("换新的步骤：")
+                for s in steps { out("  " + s.line(fallbackName: name)) }
+                if steps.contains(where: { $0.kind == .input }) {
+                    out("贴回来：printf '…' | keyland set \(name) --stdin --format \(format.id)")
+                }
+            } catch let err as KeylandError {
+                note("插件步骤问不出来：\(err.message)")
+            }
+            fail(e.description)
+        }
         let updated = try vault.update(item: item, to: Data(next.utf8), reason: "轮换（\(format.id)）",
-                                       actor: "cli:uid\(getuid())")
+                                       actor: "cli:uid\(getuid())", hint: format.hint(next))
         out("\(item.name) v\(item.version) → v\(updated.version)：新值按 \(format.id) 的形状盖上去了")
         out("  旧值还在 item_history 的第 \(item.version) 版里（也是密文）：keyland history \(name)")
         out("  用它的那边（自家服务的配置、webhook 设置…）也得换成新值 —— 旧值在那边并没失效")
@@ -1258,7 +1289,8 @@ func dispatch() throws {
         let runner = JobRunner(vault: vault,
                                backups: BackupStore(paths: paths, installTag: vault.installId ?? ""),
                                notifier: sink,
-                               log: { _ in })   // tick 把行返回给我们了，别再从 note() 重复打一遍
+                               log: { _ in },   // tick 把行返回给我们了，别再从 note() 重复打一遍
+                               plugins: Plugins.discover(paths: paths))
         let sub = args.positional.first ?? "ls"
         let now = args.flag("now").flatMap { Int($0) } ?? Util.now()
         switch sub {
@@ -1282,6 +1314,191 @@ func dispatch() throws {
             for n in sink.collected { out("通知「\(n.title)」 \(n.body)") }
         default:
             fail("jobs 子命令不认识：\(sub)（ls / run）")
+        }
+
+    case "set":
+        // 把新值盖到已有条目上。`add` 拒绝重名是故意的（别把新条目写到旧名字上），
+        // 这条是插件流程的下半场：`plugin steps` 说"去对方那儿签一条、贴回来"，贴回来走它。
+        let name = args.need(0, "条目名")
+        let vault = openVault()
+        let item = needItem(vault, args, name: name)
+        guard hasValueSource(args) else {
+            fail("得给值：--value-from-env NAME / --value-from-file PATH / --stdin")
+        }
+        let value = readValue(args)
+        let format: TokenFormat?
+        if let raw = args.flag("format") {
+            guard let found = Tokens.find(raw) else { fail("--format 不认识：\(raw)（keyland gen ls）") }
+            format = found
+        } else {
+            format = nil
+        }
+        if let format, let text = String(bytes: value, encoding: .utf8) {
+            if let problem = format.check(text) {
+                if args.bool("force") {
+                    note("形状对不上，你说 --force 就照存：\(problem)")
+                } else {
+                    fail("\(format.label) 形状对不上：\(problem)\n  确认这条就是要存的那条，就加 --force")
+                }
+            }
+        }
+        // 提示字段跟着换：--hint 说了算；没说但认得出种类就按它的规矩来（头尾几位）；都不行就不动
+        var hint = args.flag("hint")
+        if hint == nil, let format, let text = String(bytes: value, encoding: .utf8) { hint = format.hint(text) }
+        let reason = "换成贴进来的值" + (format.map { "（\($0.id)）" } ?? "")
+        let updated = try vault.update(item: item, to: value, reason: reason,
+                                       actor: "cli:uid\(getuid())", hint: hint)
+        out("\(item.projectSlug)/\(item.environment)/\(item.name) v\(item.version) → v\(updated.version)（\(value.count) B）")
+        out("  旧值还在 item_history 的第 \(item.version) 版里（也是密文）：keyland history \(name)")
+
+    case "plugin":
+        // 外部脚本挂进来（docs/plugins.md）。`ls`/`check` 不开库（没建库也能看装了什么），
+        // `steps`/`health`/`call` 要碰条目与明文才开。
+        let sub = args.positional.first ?? "ls"
+        let plugins = Plugins.discover(paths: paths)
+        switch sub {
+        case "ls":
+            if plugins.isEmpty {
+                out("没装插件。插件 = <数据目录>/plugins/NAME/plugin.json + 钩子脚本；写法见 docs/plugins.md")
+                break
+            }
+            var rows = [["NAME", "钩子", "管什么种类", "状态"]]
+            for p in plugins {
+                rows.append([p.manifest.name,
+                             p.manifest.hooks.keys.sorted().joined(separator: "/"),
+                             p.manifest.formats.isEmpty ? "全部" : p.manifest.formats.joined(separator: ","),
+                             p.usable ? "可用" : "不可用"])
+                for problem in p.problems { note("\(p.manifest.name)：\(problem)") }
+            }
+            out(columnar(rows))
+
+        case "check":
+            let target = Array(args.positional.dropFirst()).first
+            let list = target.map { t in plugins.filter { $0.manifest.name == t } } ?? plugins
+            if let target, list.isEmpty { fail("没有叫 \(target) 的插件（keyland plugin ls）") }
+            if list.isEmpty { out("没装插件"); break }
+            var bad = 0
+            for p in list {
+                if p.usable {
+                    out("\(p.manifest.name)：OK（\(p.dir.path)）")
+                    for (hook, rel) in p.manifest.hooks.sorted(by: { $0.key < $1.key }) {
+                        out("  \(hook) → \(rel)")
+                    }
+                } else {
+                    bad += 1
+                    out("\(p.manifest.name)：不可跑（\(p.dir.path)）")
+                    for problem in p.problems { out("  - \(problem)") }
+                }
+            }
+            if bad > 0 { fail("\(bad) 个插件有问题（上面逐条列了）") }
+
+        case "steps":
+            let vault = openVault()
+            let runner = PluginRunner(plugins: plugins)
+            let itemName = Array(args.positional.dropFirst()).first
+            let item: Item?
+            let format: TokenFormat?
+            if let itemName {
+                let found = needItem(vault, args, name: itemName)
+                item = found
+                if let raw = args.flag("format") {
+                    guard let f = Tokens.find(raw) else { fail("--format 不认识：\(raw)（keyland gen ls）") }
+                    format = f
+                } else {
+                    // 认种类得看见值（rotate 也这么干，审计里留着）。看见 ≠ 递出去 ——
+                    // 给不给插件由 --with-value 说了算。
+                    let current = try vault.reveal(item: found, actor: "cli:uid\(getuid())")
+                    guard let guess = Tokens.infer(String(decoding: current, as: UTF8.self)) else {
+                        fail("认不出这一条是哪种 token；用 --format 指定（keyland gen ls）")
+                    }
+                    format = guess
+                }
+            } else {
+                item = nil
+                guard let raw = args.flag("format"), let f = Tokens.find(raw) else {
+                    fail("没给条目名就得给 --format：keyland plugin steps --format github-pat")
+                }
+                format = f
+            }
+            var value: String?
+            if args.bool("with-value") {
+                guard let item else { fail("--with-value 要给条目名（值在条目上）") }
+                value = String(decoding: try vault.reveal(item: item, actor: "cli:uid\(getuid())"), as: UTF8.self)
+            }
+            if runner.plugin(format: format?.id, hook: "install") == nil, !plugins.isEmpty {
+                note("没有插件覆盖 \(format?.id ?? "这个种类") 的 install 钩子，下面是默认步骤")
+            }
+            let steps = try runner.installSteps(item: item, format: format,
+                                                reason: args.flag("reason") ?? "manual", value: value)
+            out("步骤（\(item?.name ?? format?.id ?? "?")）：")
+            for s in steps { out("  " + s.line(fallbackName: item?.name)) }
+            if steps.contains(where: { $0.kind == .input }), let item {
+                out("贴回来：printf '…' | keyland set \(item.name) --stdin"
+                    + (format.map { " --format \($0.id)" } ?? ""))
+            }
+
+        case "health":
+            let vault = openVault()
+            let runner = PluginRunner(plugins: plugins)
+            let items: [Item]
+            if let name = args.flag("name") {
+                items = [needItem(vault, args, name: name)]
+            } else {
+                items = try vault.items()
+            }
+            var values: (Item) -> String? = { _ in nil }
+            if args.bool("with-value") {
+                // 明文递出去了 —— 审计里记的 actor 是 plugin:health，不是某个 cli:uid
+                values = { item in
+                    guard let d = try? vault.reveal(item: item, actor: "plugin:health") else { return nil }
+                    return String(decoding: d, as: UTF8.self)
+                }
+            }
+            let findings = runner.health(items: items, reason: args.flag("reason") ?? "manual", values: values)
+            if findings.isEmpty {
+                out("没有插件声明 health 钩子（或者库里没条目）")
+                break
+            }
+            var rows = [["状态", "插件", "条目", "说明"]]
+            for h in findings {
+                rows.append([h.state.rawValue, h.plugin,
+                             h.item.map { "\($0.projectSlug)/\($0.environment)/\($0.name)" } ?? "-",
+                             h.detail])
+            }
+            out(columnar(rows))
+            if args.bool("notify") {
+                // 命令行这一侧的"通知"就是打印；真通知要跑打包好的 Keyland.app（§6.2）
+                var fresh = 0
+                for h in findings {
+                    guard let n = h.notification, (try? vault.metaValue(n.id)) == nil else { continue }
+                    out("通知「\(n.title)」 \(n.body)")
+                    try vault.setMeta(n.id, String(Util.now()))
+                    fresh += 1
+                }
+                out(fresh == 0 ? "没有新要提醒的（同一条不刷屏，meta 里记着发过）" : "新提醒 \(fresh) 条")
+            }
+
+        case "call":
+            let parts = Array(args.positional.dropFirst())
+            guard parts.count >= 2 else { fail("用法：keyland plugin call NAME HOOK [--name 条目] [--with-value]") }
+            let (name, hook) = (parts[0], parts[1])
+            guard PluginManifest.hookNames.contains(hook) else {
+                fail("HOOK 只认 \(PluginManifest.hookNames.joined(separator: "/"))")
+            }
+            let vault = openVault()
+            let item: Item? = args.flag("name").map { needItem(vault, args, name: $0) }
+            var value: String?
+            if args.bool("with-value") {
+                guard let item else { fail("--with-value 要给 --name 条目") }
+                value = String(decoding: try vault.reveal(item: item, actor: "cli:uid\(getuid())"), as: UTF8.self)
+            }
+            let raw = try PluginRunner(plugins: plugins).call(plugin: name, hook: hook, item: item,
+                                                              reason: args.flag("reason") ?? "manual",
+                                                              value: value)
+            out(raw.trimmingCharacters(in: .whitespacesAndNewlines))
+
+        default:
+            fail("plugin 子命令不认识：\(sub)（ls / check / steps / health / call）")
         }
 
     case "ui":

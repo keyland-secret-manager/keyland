@@ -28,11 +28,9 @@
 
 ## 然后:M5 —— token 特性
 
-生成器与轮换已经在 M5-1 落地：本地能造的四类（`hex32`/`github-webhook`/`base64url32`/`base62-40`）；GitHub PAT 两种、AWS、Stripe、JWT 只做形状校验与提示 —— 那几种本地拼出来的形状对但没人认,悄悄生成比不做好。剩下的：
+生成器与轮换已经在 M5-1 落地：本地能造的四类（`hex32`/`github-webhook`/`base64url32`/`base62-40`）；GitHub PAT 两种、AWS、Stripe、JWT 只做形状校验与提示 —— 那几种本地拼出来的形状对但没人认,悄悄生成比不做好。**插件钩子（M5-2）也落地了**（[plugins.md](plugins.md)）：`install` / `health` 两个钩子、没装插件时默认步骤说去哪儿 + 要人贴、`keyland set` 收下半场、健康检查搭到期扫描的车走通知、明文只在 `--with-value` 时递出去。剩下的：
 
-- provider 那几种的"去对方那边换一条"流程：网页/区域里申请与续期要靠插件钩子,不是内置按钮。
 - 明文值在 UI 里的复制/遮罩策略。
-- 插件钩子：`install` / `uninstall` / 续期这些动作让外部脚本挂钩子进来，到期检测就是它的第一个消费者（`expiry-scan` 已经是这个形状：检测在 core、通知是能力、怎么响应在钩子里）。
 
 ## 明确不做
 

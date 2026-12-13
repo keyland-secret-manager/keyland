@@ -109,6 +109,7 @@ docs/                   用户文档 + DESIGN(as-built)
 | [docs/ssh-agent.md](docs/ssh-agent.md) | agent 协议支持到什么程度、带口令的 key 为什么要先 unlock |
 | [docs/infisical-compat.md](docs/infisical-compat.md) | 哪些官方 CLI 命令能用、哪些命令改不动地址所以永远不能用 |
 | [docs/mcp.md](docs/mcp.md) | 客户端怎么接、14 个工具各给什么、为什么明文默认关 |
+| [docs/plugins.md](docs/plugins.md) | 写插件：申请/续期的步骤与健康检查怎么挂进来，钩子协议长什么样 |
 | [docs/security-model.md](docs/security-model.md) | 防什么、不防什么,以及威胁边界的原话 |
 | [docs/roadmap.md](docs/roadmap.md) | 已完成/进行中/没做,和为什么是这个顺序 |
 | [docs/DESIGN.md](docs/DESIGN.md) | as-built 设计文档(含踩过的坑与验收记录) |

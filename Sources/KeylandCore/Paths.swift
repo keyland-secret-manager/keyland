@@ -42,6 +42,9 @@ public struct VaultPaths: Sendable {
     public var portURL: URL { dir.appendingPathComponent("port") }
     public var lockURL: URL { dir.appendingPathComponent("agent.lock") }
     public var agentLogURL: URL { dir.appendingPathComponent("agent.log") }
+    /// 插件目录：每个子目录一个插件，里面一个 `plugin.json`。
+    /// `KEYLAND_PLUGIN_PATH`（冒号分隔）还能另加查找目录，开发用的那个放前面。
+    public var pluginsDir: URL { dir.appendingPathComponent("plugins") }
     /// 开机自启的 plist（`keyland agent install` 写它）
     public var launchAgentPlistURL: URL {
         FileManager.default.homeDirectoryForCurrentUser
