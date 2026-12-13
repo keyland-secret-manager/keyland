@@ -130,19 +130,24 @@ public final class AgentService {
             if left == 0 { done.signal() }
         }
         Thread.detachNewThread { self.acceptLoop(fd: self.tcpFD, transport: .tcp, exit: finished) }
-        Thread.detachNewThread { self.acceptLoop(fd: self.udsFD, transport: .uds, exit: finished) }
+        Thread.detachNewThread { self.acceptLoop(fd: self.udsFD, transport: .uds, socketLabel: "agent.sock",
+                                                 exit: finished) }
         if sshFD >= 0 {
-            Thread.detachNewThread { self.acceptLoop(fd: self.sshFD, binary: true, exit: finished) }
+            Thread.detachNewThread { self.acceptLoop(fd: self.sshFD, binary: true, socketLabel: "ssh.sock",
+                                                     exit: finished) }
         }
         done.wait()
     }
 
-    private func acceptLoop(fd: Int32, transport: AgentRouter.Transport, exit: () -> Void) {
-        acceptLoop(fd: fd, binary: false, transport: transport, exit: exit)
+    private func acceptLoop(fd: Int32, transport: AgentRouter.Transport, socketLabel: String? = nil,
+                            exit: () -> Void) {
+        acceptLoop(fd: fd, binary: false, transport: transport, socketLabel: socketLabel, exit: exit)
     }
 
+    /// `socketLabel` 给了就是 unix socket（`agent.sock` / `ssh.sock`）：那两条面的凭据是文件权限，
+    /// 所以每条连接先验一次对端 uid。TCP 那条不验（回环上对端 uid 恒等于本机，白做一次系统调用）。
     private func acceptLoop(fd: Int32, binary: Bool, transport: AgentRouter.Transport? = nil,
-                            exit: () -> Void) {
+                            socketLabel: String? = nil, exit: () -> Void) {
         defer { exit() }
         while true {
             var addr = sockaddr()
@@ -152,6 +157,20 @@ public final class AgentService {
                 // stop() 关掉监听 fd 会走到这里：EBADF/EINVAL 就是"该收了"
                 if errno == EINTR { continue }
                 return
+            }
+            if let label = socketLabel {
+                let peer = PeerCredentials.peerUID(client)
+                if let why = PeerCredentials.rejection(peer) {
+                    let actor = "\(binary ? "ssh" : "uds"):\(peer.map { "uid\($0)" } ?? "uid?")"
+                    // 审计要碰库 ⇒ 上 work 排队；accept 线程自己一条都不碰
+                    work.async { [vault = router.vault, label] in
+                        vault.recordAudit(actor: actor, action: AuditAction.authFail, project: nil, item: nil,
+                                          kind: nil, ok: false, detail: "\(label)：\(why)")
+                    }
+                    log("\(label): 断开 —— \(why)")
+                    close(client)
+                    continue
+                }
             }
             if binary {
                 // ssh 客户端一条连接要用整个会话，不能设读超时；所以每条连接自己一条线程，
@@ -166,6 +185,9 @@ public final class AgentService {
             }
         }
     }
+
+    /// 回环地址的唯一写法（CLI 提示、MCP 工具、`url` 命令都从这里拼）
+    public static func loopbackURL(port: UInt16) -> String { "http://127.0.0.1:\(port)" }
 
     /// 幂等：并发/重复调用只清一次，后来的调用**等清完**才返回。
     /// 不加锁会看到这种半截收尾：信号处理线程刚 unlink 掉 socket，主线程那边 run() 返回、

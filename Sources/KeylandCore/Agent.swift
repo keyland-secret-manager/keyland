@@ -42,6 +42,8 @@ public struct AgentRouter {
     public let startedAt: Int
     /// agent 起了 `ssh.sock` 时才有；自家面靠它列/解锁 ssh 身份
     public let keyring: (any SSHAgentKeyring)?
+    /// bearer 被拒的审计（带合并窗口），见 `AuthFailureLog`
+    public let authFailures: AuthFailureLog
 
     public init(vault: Vault, bearer: String, startedAt: Int = Util.now(),
                 keyring: (any SSHAgentKeyring)? = nil) {
@@ -49,6 +51,7 @@ public struct AgentRouter {
         self.bearer = bearer
         self.startedAt = startedAt
         self.keyring = keyring
+        self.authFailures = AuthFailureLog(vault: vault)
     }
 
     public func handle(_ req: HTTPRequest, transport: Transport) -> HTTPResponse {
@@ -59,6 +62,18 @@ public struct AgentRouter {
     }
 
     // MARK: - TCP（Infisical 兼容面）
+
+    /// 三种被拒分开记：「缺 Authorization」是客户端压根没配（`--domain` 忘了带 token 最常见），
+    /// 「不是 Bearer 方案」是配错了格式，「bearer 不匹配」才是拿错凭据 —— 也只有这一种是
+    /// "有人在乱试"的信号。话里不许出现 token 的任何片段，审计表是明文可见的。
+    static func bearerRejectReason(_ req: HTTPRequest) -> String {
+        guard let auth = req.header("authorization") else { return "TCP 401：缺 Authorization" }
+        let parts = auth.split(separator: " ", maxSplits: 1, omittingEmptySubsequences: true)
+        guard parts.count == 2, parts[0].lowercased() == "bearer" else {
+            return "TCP 401：Authorization 不是 Bearer 方案"
+        }
+        return "TCP 401：bearer 不匹配"
+    }
 
     private func handleTCP(_ req: HTTPRequest) -> HTTPResponse {
         let path = req.path
@@ -78,6 +93,7 @@ public struct AgentRouter {
             return universalAuthLogin(req)
         }
         guard let token = req.bearerToken(), ConstTime.equals(token, bearer) else {
+            authFailures.record(actor: Transport.tcp.auditActor, reason: Self.bearerRejectReason(req))
             // 401 会被官方 CLI 原样打印它的 message（S10 §2.1）
             return .apiError(401, "keyland: token not accepted", code: "UnauthorizedError")
         }

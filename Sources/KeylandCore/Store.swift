@@ -62,6 +62,8 @@ public enum AuditAction {
     public static let restore = "restore"
     /// 读/删本机托管的恢复口令(明文出口,和 reveal 同等对待)
     public static let recovery = "recovery"
+    /// 凭据被拒：TCP 上 bearer 不对、UDS 上对端 uid 不是本机。`ok` 恒 false
+    public static let authFail = "auth_fail"
 }
 
 /// 库。单进程串行使用（CLI 短命令 / agent 常驻），不加自己的锁。

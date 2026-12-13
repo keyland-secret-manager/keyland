@@ -116,6 +116,7 @@ public enum LaunchAgent {
         \t<array>
         \t\t<string>\(executable)</string>
         \t\t<string>serve</string>
+        \t\t<string>--log-file</string><string>\(paths.agentLogURL.path)</string>
         \t</array>
         \t<key>EnvironmentVariables</key>
         \t<dict>
