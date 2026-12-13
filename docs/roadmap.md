@@ -28,7 +28,7 @@
 
 ## 然后:M5 —— token 特性
 
-生成器与轮换已经在 M5-1 落地：本地能造的四类（`hex32`/`github-webhook`/`base64url32`/`base62-40`）；GitHub PAT 两种、AWS、Stripe、JWT 只做形状校验与提示 —— 那几种本地拼出来的形状对但没人认,悄悄生成比不做好。**插件钩子（M5-2）也落地了**（[plugins.md](plugins.md)）：`install` / `health` 两个钩子、没装插件时默认步骤说去哪儿 + 要人贴、`keyland set` 收下半场、健康检查搭到期扫描的车走通知、明文只在 `--with-value` 时递出去。剩下的：
+生成器与轮换已经在 M5-1 落地：本地能造的四类（`hex32`/`github-webhook`/`base64url32`/`base62-40`）；GitHub PAT 两种、AWS、Stripe、JWT 只做形状校验与提示 —— 那几种本地拼出来的形状对但没人认,悄悄生成比不做好。**插件钩子（M5-2）也落地了**（[plugins.md](plugins.md)）：`install` / `health` 两个钩子、没装插件时默认步骤说去哪儿 + 要人贴、`keyland set` 收下半场、健康检查搭到期扫描的车走通知、明文只在 `--with-value` 时递出去。**多设备同步（M5-3）也落地了**（`keyland sync push/pull/status`）：以备份为单位、冲突本地赢、push 手动跑，模型见 [backup.md](backup.md)。剩下的：
 
 - 明文值在 UI 里的复制/遮罩策略。
 

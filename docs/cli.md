@@ -208,6 +208,22 @@ keyland recovery [ls | show NAME | rm NAME]
 
 口令一律不进命令行参数（`ps` 里躺着的口令等于贴在备份文件旁边）。审计里对应 `backup` / `restore` / `recovery` 三个动作，`DETAIL` 只有条数、密钥来源（`key=stored:NAME` 这种）、文件名——**口令本身永不进审计**。托管在哪、能不能关掉、和"忘了口令"的关系：[backup.md](backup.md#口令放哪儿)。真跑过的完整输出、容器字节布局、什么情况下解不开：[backup.md](backup.md)。
 
+## 同步
+
+多设备同步：**以备份为单位（.klb），不搬 SQLite** —— 模型与原因见 [backup.md](backup.md) 的"多设备同步"一节。
+
+```
+keyland sync status
+keyland sync push [--from-kek | --gen-passphrase | --passphrase-from-file P | --stdin]
+                  [--recovery NAME] [--icloud-sync] [--no-keychain] [--keep N] [--cloud-keep N]
+keyland sync pull [--file PATH] [--dry-run] [--from-kek | --recovery NAME | --passphrase-from-file P | --stdin]
+```
+
+- `push`：出一份快照（和 `backup` 同一容器、同一套口令规矩）+ 拷去 iCloud Drive 的 `keyland/`。**手动跑** —— 备份要口令，没人看着的定时器拿不到。跨机器必须口令派生（`--from-kek` 换机器解不开）；`--gen-passphrase` 现造强口令只打一次，`--icloud-sync` 顺手托管进 iCloud 钥匙串（端到端加密），另一台 `pull` 就不用抄口令。
+- `pull`：云端最新那份 merge 进本地 —— 新条目写入、同名同值跳过、**值不同记冲突且本地赢**（不覆盖）。要以对方为准：`keyland restore 那份.klb --replace`（动手前自动留 pre-restore 快照）。`--dry-run` 只报不动。
+- `status`：两边各几份、上次 push/pull 什么时候。这个账记在本机库里，不跟 .klb 走。
+- 没开 iCloud Drive 的机器：`push` 只落本地；`pull --file` 拿 U 盘拷来的那份也行。
+
 ## 审计
 
 ```

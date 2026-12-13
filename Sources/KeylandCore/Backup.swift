@@ -461,10 +461,19 @@ public struct BackupStore: Sendable {
     public let paths: VaultPaths
     /// 装机标识(`vault.installId`)。VaultPaths 读不到库,所以由调用方传进来。
     public let installTag: String
+    /// 云目录放哪儿。不给就用真 iCloud Drive(`cloudDir()`)。**测试必须给**:
+    /// `prune`/`copyToCloud` 没有这个口子的话,跑一次单测就可能清掉用户云端的真备份。
+    public let cloudRoot: URL?
 
-    public init(paths: VaultPaths, installTag: String = "") {
+    public init(paths: VaultPaths, installTag: String = "", cloudRoot: URL? = nil) {
         self.paths = paths
         self.installTag = installTag
+        self.cloudRoot = cloudRoot
+    }
+
+    /// 云上的 `keyland/` 目录;没开 iCloud Drive(也没给 cloudRoot)⇒ nil(不算错误)。
+    var cloudKeyland: URL? {
+        (cloudRoot ?? Self.cloudDir())?.appendingPathComponent("keyland", isDirectory: true)
     }
 
     static func stamp(_ t: Int = Util.now()) -> String {
@@ -522,6 +531,14 @@ public struct BackupStore: Sendable {
         return Self.newestFirst(names).map { paths.backupsDir.appendingPathComponent($0) }
     }
 
+    /// 云端 `keyland/` 里的 `.klb`,新的在前。`sync pull` 挑最新那份用它。
+    public func cloudList() throws -> [URL] {
+        let fm = FileManager.default
+        guard let dir = cloudKeyland, fm.fileExists(atPath: dir.path) else { return [] }
+        let names = try fm.contentsOfDirectory(atPath: dir.path).filter { $0.hasSuffix(".klb") }
+        return Self.newestFirst(names).map { dir.appendingPathComponent($0) }
+    }
+
     private func prune(in dir: URL, keep: Int) throws -> [URL] {
         let fm = FileManager.default
         guard fm.fileExists(atPath: dir.path) else { return [] }
@@ -543,8 +560,8 @@ public struct BackupStore: Sendable {
         guard keepLocal >= 1 else { throw KeylandError("本地至少得留 1 份备份,keepLocal 不能小于 1") }
         guard keepCloud >= 1 else { throw KeylandError("云端至少得留 1 份备份,keepCloud 不能小于 1") }
         var removed = try prune(in: paths.backupsDir, keep: keepLocal)
-        if let cloud = Self.cloudDir() {
-            removed += try prune(in: cloud.appendingPathComponent("keyland"), keep: keepCloud)
+        if let cloud = cloudKeyland {
+            removed += try prune(in: cloud, keep: keepCloud)
         }
         return removed
     }
@@ -563,9 +580,8 @@ public struct BackupStore: Sendable {
     /// 拷一份到 iCloud Drive 的 `keyland/`。没有 iCloud 就返回 nil,不算失败。
     @discardableResult
     public func copyToCloud(_ url: URL, keep: Int) throws -> URL? {
-        guard let cloud = Self.cloudDir() else { return nil }
+        guard let dir = cloudKeyland else { return nil }
         let fm = FileManager.default
-        let dir = cloud.appendingPathComponent("keyland", isDirectory: true)
         try fm.createDirectory(at: dir, withIntermediateDirectories: true)
         try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path)
         let dst = dir.appendingPathComponent(url.lastPathComponent)

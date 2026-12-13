@@ -87,6 +87,31 @@ $ keyland restore "$HOME/Library/Application Support/keyland/backups/pre-restore
 试演(库没动):备份 2 条 → 写入 0,跳过 2,冲突 0
 ```
 
+## 多设备同步
+
+```console
+$ keyland sync push --gen-passphrase --icloud-sync
+push：2 条 → …/backups/keyland-20261213T150255Z-8d72cf90.klb（本地留 14 份）
+  云端：…/Mobile Documents/com~apple~CloudDocs/keyland/keyland-20261213T150255Z-8d72cf90.klb（云端留 7 份）
+口令（只打这一次；另一台机器 pull 就靠它）：QiLDEH-AyN5QK-Z2dWoi-PVrKuJ
+口令也托管了：keyland-20261213T150255Z-8d72cf90 → 登录钥匙串，并交给 iCloud 钥匙串同步（端到端加密）
+
+$ keyland sync pull        # 另一台机器上
+pull：keyland-20261213T150255Z-8d72cf90.klb（2 条）
+  写入 2 条，同名同值跳过 0 条，冲突 0 条
+```
+
+模型是**以备份为单位**，不是"两边随便改"的实时同步：
+
+- `push` 出一份 .klb（就是上面那个容器）拷去 iCloud Drive 的 `keyland/`，**手动跑** —— 备份要口令，没人看着的定时器拿不到。
+- `pull` 拿云端最新那份 merge 进本地：**新条目写入、同名同值跳过、值不同记冲突且本地赢**（不覆盖）。
+- 同一条在两台机器上都改过 ⇒ `sync pull` 把冲突列出来，人来定。要以对方为准就 `keyland restore 那份.klb --replace`（动手前自动留 pre-restore 快照）。**不做自动冲突解决** —— 两边都改过的值没有"对的"答案，机器替你选就是骗你。
+- 跨机器要用**口令派生**（`--from-kek` 换机器解不开，[两种密钥来源](#两种密钥来源)那节的规矩）；`--icloud-sync` 把口令托管进 iCloud 钥匙串（端到端加密），另一台 `pull` 就不用抄口令。
+- 没开 iCloud Drive 的机器：`push` 只落本地，`pull --file /路径/那份.klb` 拿 U 盘拷也行。
+- 文件名就 1 秒粒度：同一秒里两台都推了，`pull` 分不出哪个新 —— `status` 里有完整文件名，要哪份用 `--file` 指。
+
+为什么不同步 `vault.db`：SQLite 文件经 iCloud Drive 会被撕成两半（-wal/-shm、两边同时写、"优化存储"把它腾成占位），而 .klb 是写完就不动的全量快照，谁拷来拷去都不会坏。`status` 里的"上次 push/pull"记在本机库里，不跟 .klb 走。
+
 ## 口令放哪儿
 
 口令派生的备份，`keyland backup` 会把那条口令**顺手托管**给系统，同机恢复就不必再问一遍（`--no-keychain` 关掉）：

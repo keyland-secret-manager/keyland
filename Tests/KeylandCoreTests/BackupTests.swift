@@ -399,9 +399,10 @@ final class BackupTests: XCTestCase {
         let fm = FileManager.default
         let all = (1...20).map { String(format: "keyland-202611%02dT000000Z-abcd1234.klb", $0) }
         for name in all { try Data("x".utf8).write(to: paths.backupsDir.appendingPathComponent(name)) }
-        XCTAssertEqual(try BackupStore(paths: paths).list().count, 20)
+        XCTAssertEqual(try BackupStore(paths: paths, cloudRoot: paths.dir).list().count, 20)
 
-        let removed = try BackupStore(paths: paths).prune(keepLocal: 14, keepCloud: 1)
+        // cloudRoot 钉在临时目录：不给的话 prune 会去清真 iCloud Drive 里的 keyland/
+        let removed = try BackupStore(paths: paths, cloudRoot: paths.dir).prune(keepLocal: 14, keepCloud: 1)
         XCTAssertEqual(removed.count, 6)
         XCTAssertEqual(Set(removed.map(\.lastPathComponent)), Set<String>(all.prefix(6)), "删的必须是最旧的 6 份")
         let left = try BackupStore(paths: paths).list().map(\.lastPathComponent)
@@ -413,7 +414,7 @@ final class BackupTests: XCTestCase {
     }
 
     func testPruneRefusesToEmptyTheShelf() throws {
-        let store = BackupStore(paths: makePaths())
+        let store = BackupStore(paths: makePaths(), cloudRoot: makePaths().dir)
         XCTAssertTrue(message { _ = try store.prune(keepLocal: 0, keepCloud: 1) }.contains("keepLocal"))
         XCTAssertTrue(message { _ = try store.prune(keepLocal: 7, keepCloud: 0) }.contains("keepCloud"))
     }

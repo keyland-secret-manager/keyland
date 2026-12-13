@@ -307,6 +307,13 @@ keyland — macOS 原生 SSH 密钥 / token 保管器
                     [--recovery NAME]
                     [--passphrase-from-file P | --passphrase-from-env V | --stdin]
                                                  从 .klb 恢复;先全量校验再写库,动手前自己留一份 pre-restore
+  keyland sync [status|push|pull]                 多设备同步：以备份为单位（.klb），不搬 SQLite
+                    push [--from-kek | --gen-passphrase | --passphrase-from-file P | --stdin]
+                         [--recovery NAME] [--icloud-sync] [--no-keychain] [--keep N] [--cloud-keep N]
+                    pull [--file PATH] [--dry-run] [--from-kek | --recovery NAME | --passphrase-from-file P | --stdin]
+                                                 push = 出一份快照拷去 iCloud 的 keyland/（手动跑，要口令）；
+                                                 pull = 云端最新那份 merge 进本地（同名同值跳过、
+                                                 值不同记冲突且本地赢、新条目写入）
   keyland recovery [ls | show NAME | rm NAME]     本机托管的恢复口令(默认 ls)
 
 菜单与到期：
@@ -1243,6 +1250,156 @@ func dispatch() throws {
                               + " 写入\(report.written) 跳过\(report.skipped) 冲突\(report.conflicts.count)"
                               + " file=\(URL(fileURLWithPath: src).lastPathComponent)")
         out(lines.joined(separator: "\n"))
+
+    case "sync":
+        // 多设备同步：以备份为单位（Sync.swift 顶上写了为什么不搬 SQLite）。
+        // push 手动跑 —— 备份要口令/KEK，没人看着的定时器里拿不到（和 backup 同一条规矩）。
+        let sub = args.positional.first ?? "status"
+        let vault = openVault()
+        let store = BackupStore(paths: paths, installTag: vault.installId ?? "")
+        switch sub {
+        case "status":
+            let s = try Sync.status(vault: vault, store: store)
+            var lines: [String] = []
+            lines.append(s.cloudAvailable
+                ? "云端 keyland/：\(s.cloudFiles.count) 份（新的在前）"
+                : "这台机器没有 iCloud Drive 容器 —— 云同步用不了，本地备份照常（keyland backup）")
+            for u in s.cloudFiles.prefix(3) { lines.append("  \(u.lastPathComponent)") }
+            if s.cloudFiles.count > 3 { lines.append("  …… \(s.cloudFiles.count - 3) 份更旧的") }
+            lines.append("本地 backups/：\(s.localFiles.count) 份")
+            for u in s.localFiles.prefix(3) { lines.append("  \(u.lastPathComponent)") }
+            if s.localFiles.count > 3 { lines.append("  …… \(s.localFiles.count - 3) 份更旧的") }
+            lines.append("上次 push：\(s.lastPushAt.map { iso($0) } ?? "没推过")")
+            lines.append("上次 pull：\(s.lastPullAt.map { iso($0) } ?? "没拉过")")
+            out(lines.joined(separator: "\n"))
+
+        case "push":
+            // 取钥匙的路子和 `backup` 一模一样：--from-kek（换机器解不开）或口令派生。
+            let useKEK = args.bool("from-kek")
+            let key: Data
+            let salt: Data?
+            let rounds: UInt32
+            var shown: String?
+            var phrase: String?
+            if useKEK {
+                key = Backup.deriveKey(kek: try vault.kek())
+                salt = nil
+                rounds = 0
+            } else {
+                let p: String
+                if args.bool("gen-passphrase") {
+                    p = Backup.generatePassphrase()
+                    shown = p
+                } else {
+                    p = readSecretFromArgs(args, noun: "passphrase")
+                    if let why = Backup.passphraseProblem(p) { fail(why) }
+                }
+                phrase = p
+                let s = Util.randomBytes(Backup.saltSize)
+                rounds = Backup.defaultRounds
+                key = Backup.deriveKey(passphrase: p, salt: s, rounds: rounds)
+                salt = s
+            }
+            let keep = Int(args.flag("keep") ?? "\(BackupRetention.local)") ?? BackupRetention.local
+            let cloudKeep = Int(args.flag("cloud-keep") ?? "\(BackupRetention.cloud)") ?? BackupRetention.cloud
+            let pushed: (local: URL, cloud: URL?, items: Int)
+            do {
+                pushed = try Sync.push(vault: vault, store: store, key: key,
+                                       kdf: useKEK ? .kekHKDF : .pbkdf2SHA512,
+                                       rounds: rounds, salt: salt,
+                                       keepLocal: keep, keepCloud: cloudKeep)
+            } catch let e as KeylandError { fail(e.message) }
+            out("push：\(pushed.items) 条 → \(pushed.local.path)（本地留 \(keep) 份）")
+            if let cloud = pushed.cloud {
+                out("  云端：\(cloud.path)（云端留 \(cloudKeep) 份）")
+            } else {
+                note("这台机器没有 iCloud Drive 容器，只推了本地那份 —— 另一台机器要用 --file 拿")
+            }
+            if let p = shown { out("口令（只打这一次；另一台机器 pull 就靠它）：\(p)") }
+            // 口令托管和 backup 同一套规矩：--no-keychain 关掉，跨机器要 --icloud-sync 交给 iCloud 钥匙串
+            if let p = phrase, !args.bool("no-keychain") {
+                let rec = Recoveries.fromEnvironment(dataDir: paths.dir)
+                if let w = rec.warning { note("警告：\(w)") }
+                let name = args.flag("recovery") ?? Recovery.defaultName(backupFile: pushed.local.lastPathComponent)
+                let sync = args.bool("icloud-sync")
+                do {
+                    try rec.save(RecoveryEntry(name: name, passphrase: p,
+                                               backupFile: pushed.local.lastPathComponent,
+                                               installTag: vault.installId.map { String($0.prefix(8)) },
+                                               synchronizable: sync, savedAt: Util.now()))
+                    out("口令也托管了：\(name) → \(rec.description)"
+                        + (sync ? "，并交给 iCloud 钥匙串同步（端到端加密）" : "（不进 iCloud ⇒ 换机器还是得靠口令本身）"))
+                } catch let e as KeylandError {
+                    note("口令没能托管：\(e.message)\n  推是推上去了；另一台机器 pull 要的口令自己抄到安全的地方")
+                }
+            } else if !useKEK {
+                out("口令没记在 keyland 里。忘了就谁也解不开这份备份，包括 keyland 自己。")
+            }
+            vault.recordAudit(actor: "cli:uid\(getuid())", action: AuditAction.backup,
+                              project: nil, item: nil, kind: nil, ok: true,
+                              detail: "sync push \(pushed.items) 条 → \(pushed.local.lastPathComponent)"
+                                      + (pushed.cloud != nil ? " + 云端" : "（无云端）"))
+
+        case "pull":
+            let dry = args.bool("dry-run")
+            let source: URL
+            do {
+                if let raw = args.flag("file") {
+                    let u = URL(fileURLWithPath: (raw as NSString).expandingTildeInPath)
+                    guard FileManager.default.fileExists(atPath: u.path) else { fail("没有这个文件：\(u.path)") }
+                    source = u
+                } else {
+                    guard let newest = try store.cloudList().first else {
+                        fail("iCloud 的 keyland/ 里没有备份 —— 先在另一台机器上 keyland sync push（或者 --file 指一份）")
+                    }
+                    source = newest
+                }
+            } catch let e as KeylandError { fail(e.message) }
+            do { try BackupStore.ensureDownloaded(source) } catch let e as KeylandError { fail(e.message) }
+            guard let bytes = FileManager.default.contents(atPath: source.path) else { fail("读不到 \(source.path)") }
+            let params: (kdf: BackupKDF, rounds: UInt32, salt: Data)
+            do { params = try Backup.parameters(of: bytes) } catch let e as KeylandError { fail(e.message) }
+            // 取钥匙的路子和 `restore` 一样：显式给的 > 本机托管的 > 问人
+            let key: Data
+            if params.kdf == .kekHKDF {
+                key = Backup.deriveKey(kek: try vault.kek())
+            } else {
+                let rec = Recoveries.fromEnvironment(dataDir: paths.dir)
+                let picked: (value: String, source: Recovery.Source)?
+                do {
+                    picked = try Recovery.passphrase(explicit: peekSecretFromArgs(args, noun: "passphrase"),
+                                                     from: rec, backupFile: source.lastPathComponent,
+                                                     name: args.flag("recovery"))
+                } catch let e as KeylandError { fail(e.message) }
+                let phrase: String
+                if let p = picked {
+                    phrase = p.value
+                    if case .stored(let name) = p.source {
+                        note("用了本机托管的口令：\(name)（\(rec.description)）。要改用手里的：--stdin / --passphrase-from-file")
+                    }
+                } else {
+                    phrase = readSecretFromArgs(args, noun: "passphrase")
+                }
+                key = Backup.deriveKey(passphrase: phrase, salt: params.salt, rounds: params.rounds)
+            }
+            let pulled: (source: URL, report: Backup.RestoreReport, items: Int)
+            do {
+                pulled = try Sync.pull(vault: vault, store: store, key: key, file: source, dryRun: dry)
+            } catch let e as KeylandError { fail(e.message) }
+            out("pull：\(pulled.source.lastPathComponent)（\(pulled.items) 条）\(dry ? " —— dry-run，库里没动" : "")")
+            out("  写入 \(pulled.report.written) 条，同名同值跳过 \(pulled.report.skipped) 条，冲突 \(pulled.report.conflicts.count) 条")
+            for c in pulled.report.conflicts {
+                out("  冲突：\(c) —— 本地赢，没覆盖。要以对方为准：keyland restore \(pulled.source.path) --replace")
+            }
+            if !dry {
+                vault.recordAudit(actor: "cli:uid\(getuid())", action: AuditAction.restore,
+                                  project: nil, item: nil, kind: nil, ok: true,
+                                  detail: "sync pull \(pulled.source.lastPathComponent) 写入 \(pulled.report.written) 冲突 \(pulled.report.conflicts.count)")
+            }
+
+        default:
+            fail("sync 子命令不认识：\(sub)（status / push / pull）")
+        }
 
     case "recovery":
         let rec = Recoveries.fromEnvironment(dataDir: paths.dir)
