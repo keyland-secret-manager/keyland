@@ -87,6 +87,7 @@ keyland backup --gen-passphrase                         # 备份；口令只打�
 | [plugins](docs/plugins.md) | 写插件：钩子协议与 manifest |
 | [security-model](docs/security-model.md) | 防什么、不防什么 |
 | [roadmap](docs/roadmap.md) | 做了什么、不做什么 |
+| [promo](docs/promo.md) | 推广素材：四张卡（1080×1440）+ 可直发的文案 |
 | [DESIGN](docs/DESIGN.md) | as-built 设计文档（给改代码的人） |
 
 ## 许可

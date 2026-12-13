@@ -16,6 +16,7 @@ const pages = [
   ['mcp', '给模型用'],
   ['plugins', '插件'],
   ['security-model', '安全模型'],
+  ['promo', '推广素材'],
   ['roadmap', '路线图'],
 ] as const
 

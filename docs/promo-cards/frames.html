@@ -1,0 +1,160 @@
+    <!-- keyland 推广卡（Swiss International · IKB）：四张 3:4 小红书卡。
+         规矩照 references/style-system.md / components.md：一个强调色、大标题用 .h-* 轻字重、
+         无圆角无阴影无渐变、卡片同网格同类、数字都是真数（600000 轮 / 0 依赖 / 2 层 / 14 工具 / 217 测试）。 -->
+
+    <!-- ============================================================
+         xhs-01 · S01 Accent Cover
+         ============================================================ -->
+    <section class="poster xhs" id="xhs-01">
+      <div class="content stack gap-9">
+        <div class="chrome-min">
+          <span>KEYLAND · macOS 本地密钥库</span>
+          <span>v0.3.0 · 2026.12</span>
+        </div>
+        <div class="stack gap-7">
+          <p class="t-cat">SSH 私钥 / TOKEN 保管器</p>
+          <h1 class="h-statement">把 <em>~/.ssh</em><br>清空。</h1>
+          <p class="lead">值加密存在本机 SQLite，主密钥进登录钥匙串；keyland 自己就是 OpenSSH 的 agent —— 签名走 socket，私钥永远不落盘。</p>
+        </div>
+        <div class="grow"></div>
+        <div class="card-fill" style="padding: var(--sp-8);">
+          <div class="row gap-6" style="align-items: center;">
+            <div class="stack gap-3" style="flex: 1;">
+              <p class="t-meta">以前</p>
+              <p class="body">~/.ssh/ 里躺着私钥，谁能读你的家目录谁就拿到了它</p>
+            </div>
+            <p class="t-meta" style="font-size: 48px; letter-spacing: 0; color: var(--accent);">→</p>
+            <div class="stack gap-3" style="flex: 1;">
+              <p class="t-meta">现在</p>
+              <p class="body">keyland 加密库 + 钥匙串里的主密钥，agent 代签</p>
+            </div>
+          </div>
+        </div>
+        <div class="stack gap-3" style="margin-top: auto;">
+          <p class="t-meta">MIT · macOS 14+ · 零第三方 SwiftPM 依赖</p>
+          <p class="t-meta">GITHUB.COM/MIZUKA-WU/KEYLAND</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============================================================
+         xhs-02 · 六件事矩阵
+         ============================================================ -->
+    <section class="poster xhs" id="xhs-02">
+      <div class="content stack gap-9">
+        <div class="chrome-min">
+          <span>能力</span>
+          <span>02 / 04</span>
+        </div>
+        <div class="stack gap-6">
+          <h1 class="h-xl">六件事，<br>一个 .app。</h1>
+          <p class="body">菜单栏要不要、要不要往 iCloud 放，都是一条 keyland config 说了算。</p>
+        </div>
+        <div class="grid-3 gap-7">
+          <div class="card-accent" style="padding: var(--sp-7);">
+            <p class="t-cat">OpenSSH agent</p>
+            <p class="body">ssh.sock 上说 agent 协议，ssh / git / IDE 直接连；签名在进程内做。</p>
+          </div>
+          <div class="card-fill" style="padding: var(--sp-7);">
+            <p class="t-cat">只读 API</p>
+            <p class="body">Infisical wire 子集，官方 CLI 加 --domain 直接读本机库。</p>
+          </div>
+          <div class="card-fill" style="padding: var(--sp-7);">
+            <p class="t-cat">菜单栏</p>
+            <p class="body">列表 / 搜索 / 点一行复制；通知检测、有新版提示都摆在明面。</p>
+          </div>
+          <div class="card-fill" style="padding: var(--sp-7);">
+            <p class="t-cat">两层加密</p>
+            <p class="body">每项一把 DEK，AES-256-GCM；KEK 在登录钥匙串，库被拷走也是密文。</p>
+          </div>
+          <div class="card-fill" style="padding: var(--sp-7);">
+            <p class="t-cat">备份与同步</p>
+            <p class="body">.klb 加密快照；sync push/pull 进 iCloud，同名不同值冲突本地赢。</p>
+          </div>
+          <div class="card-fill" style="padding: var(--sp-7);">
+            <p class="t-cat">插件 + MCP</p>
+            <p class="body">申请/续期与健康检查挂外部脚本；14 个 MCP 工具默认没有明文出口。</p>
+          </div>
+        </div>
+        <div class="stack gap-3" style="margin-top: auto;">
+          <p class="t-meta">217 个测试 · CI 每次 push 真跑一遍 CLI 全链路</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============================================================
+         xhs-03 · 安全边界（数字 + 诚实卡）
+         ============================================================ -->
+    <section class="poster xhs" id="xhs-03">
+      <div class="content stack gap-9">
+        <div class="chrome-min">
+          <span>安全模型</span>
+          <span>03 / 04</span>
+        </div>
+        <div class="stack gap-6">
+          <h1 class="h-xl">防什么，<br>不防什么。</h1>
+        </div>
+        <div class="grid-12 gap-7">
+          <div class="card-fill span-6" style="padding: var(--sp-7);">
+            <p class="num-xl">60 万</p>
+            <p class="t-meta">PBKDF2-HMAC-SHA512 600000 轮（备份口令派生）</p>
+          </div>
+          <div class="card-fill span-3" style="padding: var(--sp-7);">
+            <p class="num-xl">0</p>
+            <p class="t-meta">第三方 SwiftPM 依赖</p>
+          </div>
+          <div class="card-fill span-3" style="padding: var(--sp-7);">
+            <p class="num-xl">2</p>
+            <p class="t-meta">层 AES-256-GCM，AAD 绑 id 与版本</p>
+          </div>
+        </div>
+        <div class="grow"></div>
+        <div class="card-ink" style="padding: var(--sp-8);">
+          <p class="body">它防的是<strong>文件外流</strong>：库被拷走、备份丢了、笔记本不在手上了。它不防"这台机器已被同 uid 进程或 root 控制" —— 那种前提下 Apple 自己的钥匙串也救不了你。这条写在文档第一页，不藏着。</p>
+        </div>
+        <div class="stack gap-3" style="margin-top: auto;">
+          <p class="t-meta">口令少于 20 字符直接拒 · 审计只记指纹与字节数，永不记明文</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============================================================
+         xhs-04 · 装法
+         ============================================================ -->
+    <section class="poster xhs" id="xhs-04">
+      <div class="content stack gap-9">
+        <div class="chrome-min">
+          <span>装</span>
+          <span>04 / 04</span>
+        </div>
+        <div class="stack gap-6">
+          <h1 class="h-xl">三行，<br>装好。</h1>
+          <p class="body">Releases 上就一个 .app —— CLI 就是它里面那份二进制。</p>
+        </div>
+        <div class="card-fill" style="padding: var(--sp-8);">
+          <div class="stack gap-5">
+            <p class="body" style="font-family: var(--mono); font-size: 24px;">ditto -x -k Keyland-0.3.0.app.zip ~/Applications</p>
+            <p class="body" style="font-family: var(--mono); font-size: 24px;">xattr -dr com.apple.quarantine ~/Applications/Keyland.app</p>
+            <p class="body" style="font-family: var(--mono); font-size: 24px;">~/Applications/Keyland.app/Contents/MacOS/keyland link</p>
+          </div>
+        </div>
+        <div class="grow"></div>
+        <div class="grid-3 gap-7">
+          <div class="card-outlined" style="padding: var(--sp-7);">
+            <p class="t-cat">先备份</p>
+            <p class="body">keyland backup --gen-passphrase，口令只打一次，抄进密码管理器。</p>
+          </div>
+          <div class="card-outlined" style="padding: var(--sp-7);">
+            <p class="t-cat">再自启</p>
+            <p class="body">keyland agent install，开机常驻；菜单栏在不在线随你。</p>
+          </div>
+          <div class="card-outlined" style="padding: var(--sp-7);">
+            <p class="t-cat">然后 SSH</p>
+            <p class="body">eval "$(keyland ssh-sock --print-env)"，~/.ssh 就可以清了。</p>
+          </div>
+        </div>
+        <div class="stack gap-3" style="margin-top: auto;">
+          <p class="t-meta">GITHUB.COM/MIZUKA-WU/KEYLAND · RELEASES · MIT</p>
+        </div>
+      </div>
+    </section>
