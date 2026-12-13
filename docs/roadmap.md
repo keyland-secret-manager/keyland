@@ -48,3 +48,4 @@
 | 明文缓冲的强保证 | 现在清零是尽力;要做强保证得换自定义缓冲区 |
 | Secure Enclave / 硬件绑定 KEK | 换机就解不开是现在的代价,值不值得换要看备份做完之后的体验 |
 | 沙盒 + entitlements、Developer ID + 公证、brew formula | 发布三件套,需要先有签名身份 |
+| iCloud 钥匙串的自有 access group（SSH 私钥随 iCloud 钥匙串跨设备，keyland 自己当 agent 桥） | 要 provisioning profile 签名的 bundle —— Developer ID 到位就做；Apple 自家那条通道第三方进不去（见 [ssh-agent.md](ssh-agent.md)） |

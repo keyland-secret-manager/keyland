@@ -67,6 +67,20 @@ $ ssh-add -l
 | `ssh-add <库里已有的 key>` | 不产生重复身份 |
 | `ssh-add -D` | 客户端固定打 `All identities removed.` —— 那句是 `ssh-add` 的措辞,和后端删了什么无关 |
 
+## 钥匙怎么到别的机器 / 别的应用
+
+| 要什么 | 走哪条 | 说明 |
+|---|---|---|
+| 给服务器 / GitHub 授权这把钥匙 | `keyland install ssh --name X --target user@host`，或 `keyland export ssh --name X --icloud` 把公钥放 iCloud Drive | 公钥是公开材料，随便发 |
+| 自己另一台机器上要用同一把私钥 | `keyland sync push` → 另一台 `keyland sync pull` | 加密容器（`.klb`），口令可以托管进 iCloud 钥匙串 |
+| 装进别的应用（1Password / Secretive 那类） | 菜单栏那一行 **⌥-点「分享…」**，或 `export ssh --dest` 导出文件自己送 | 私钥要两步确认，且**只分享导出的文件**（明文贴进分享面板 = 贴进对方应用的剪贴板历史） |
+
+**Apple 自家的 iCloud 钥匙串 SSH 通道，第三方进不去**（实测 + 文档核实过，2026-12）：
+
+- 系统 `ssh` 那个"SSH 钥匙串"条目存的是**口令**不是私钥，在受限 access group `com.apple.ssh.passphrases` 里，只有 Apple 签名的 `/usr/bin/ssh` 持有该 entitlement —— 第三方应用读不到也写不了（`codesign -d --entitlements /usr/bin/ssh` 看得到）。
+- "Passwords 应用里的 SSH Keys"这个东西**不存在**：Passwords 支持的类型只有密码 / passkey / 验证码 / Wi-Fi / 共享组（Apple 支持文档 120758）。
+- 真正可行的系统机制是 **data protection keychain + 自有 access group（`<TEAM_ID>.<BUNDLE_ID>`）+ `kSecAttrSynchronizable`** —— 但它要 provisioning profile 签名的 bundle（裸命令行工具不行），而且 `ssh` 不会自动用它，得靠 agent 桥（keyland 自己就是 agent，这条正好）。签名身份到位就做（[roadmap](roadmap.md)）。
+
 ## 出问题先看这几条
 
 - **`ssh-add -l` 说 `invalid format`**:你指的 socket 不是 keyland 的(或者压根没有 agent 在听)。`keyland status` 看 `ssh 在听 …` 那行。

@@ -244,6 +244,20 @@ func requiredFlag(_ name: String, _ why: String) -> String {
     fail("缺 --\(name)：\(why)")
 }
 
+/// 跑外部工具，只收 stdout；stdin / stderr 不接管 —— 密码、2FA 的提示要原样出现在终端上
+/// （ssh 读口令走 /dev/tty，管道影响不到它）。
+func runToolCapturingStdout(_ path: String, _ arguments: [String]) -> (rc: Int32, out: String) {
+    let p = Process()
+    p.executableURL = URL(fileURLWithPath: path)
+    p.arguments = arguments
+    let outPipe = Pipe()
+    p.standardOutput = outPipe
+    do { try p.run() } catch { return (127, "") }
+    let data = outPipe.fileHandleForReading.readDataToEndOfFile()
+    p.waitUntilExit()
+    return (p.terminationStatus, String(decoding: data, as: UTF8.self))
+}
+
 @discardableResult
 func runTool(_ path: String, _ arguments: [String]) -> (rc: Int32, out: String, err: String) {
     let p = Process()
@@ -284,7 +298,13 @@ keyland — macOS 原生 SSH 密钥 / token 保管器
   keyland set NAME (--stdin | --value-from-env V | --value-from-file P) [--format TYPE] [--hint H]
                                                  把新值盖到已有条目上（add 拒绝重名是故意的）；
                                                  旧值进 item_history，--format 顺手校验形状，提示字段跟着换
-  keyland export ssh --name NAME [--dest ~/.ssh/NAME] [--force] [--ssh-add|--ssh-add-plain]
+  keyland export ssh --name NAME [--icloud] [--dest PATH|目录] [--force] [--ssh-add|--ssh-add-plain]
+                                                导出私钥（0600）+ 跟着写一份 <dest>.pub（0644）；
+                                                --dest 给目录就写进 <目录>/<条目名>；
+                                                --icloud 只把公钥写进 iCloud Drive 的 keyland/ssh/（私钥不进同步盘）
+  keyland install ssh --name NAME --target user@host [--port N] [--comment C] [--dry-run]
+                                                把公钥装到目标主机的 authorized_keys（整行去重，装过不重复写）；
+                                                私钥不出本机，连接走这台机器的 ssh（agent 就是 keyland）
   keyland verify ssh --name NAME --pub PATH     拿 OpenSSH 自己算的公钥对指纹
   keyland audit [--limit N]                     谁在什么时候取过什么
   keyland serve [--port N] [--tick 30] [--log-file PATH]
@@ -523,7 +543,7 @@ private func detachJobTick() {
 /// 子命令都在这下面跑；顶层兜住抛出的错误，别把 Swift 的 fatal error 甩给用户看。
 func dispatch() throws {
     // 多余的位置参数不该被静悄悄忽略：`add ssh X` 会默默存出一个名叫 "ssh" 的条目。
-    let maxPositional = ["export": 2, "verify": 2, "project": 2, "backup": 0, "recovery": 2, "mcp": 0, "plugin": 2][command] ?? 1
+    let maxPositional = ["export": 2, "verify": 2, "project": 2, "backup": 0, "recovery": 2, "mcp": 0, "plugin": 2, "install": 2][command] ?? 1
     if args.positional.count > maxPositional {
         fail("\(command) 最多 \(maxPositional) 个位置参数，多出来的是「\(args.positional[maxPositional])」（名字用位置参数，其余走 --kind/--name/--value-from-*）")
     }
@@ -841,7 +861,47 @@ func dispatch() throws {
         guard let item = try vault.item(slug: projectSlug, name: name, kind: .sshKey, environment: args.flag("env")) else {
             fail("\(projectSlug) 里没有 ssh_key \(name)")
         }
-        let dest = ((args.flag("dest") ?? "~/.ssh/\(item.name)") as NSString).expandingTildeInPath
+        if args.bool("icloud") {
+            // 公钥进 iCloud Drive：公开材料，随便放。私钥**不放**任何同步盘 —— 明文进 iCloud Drive
+            // 就是进每一台设备的磁盘和每一次备份。要到别的机器：keyland sync push（加密容器）。
+            guard let cloud = BackupStore.cloudDir() else {
+                fail("这台机器没有 iCloud Drive 容器（登录 iCloud 且开了 iCloud Drive 才有）")
+            }
+            let dir = cloud.appendingPathComponent("keyland/ssh", isDirectory: true)
+            do { try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true) }
+            catch { fail("建 \(dir.path) 失败：\(error.localizedDescription)") }
+            let value = try vault.reveal(item: item, actor: "cli:uid\(getuid())")
+            let parsed: ParsedSSHKey
+            do { parsed = try SSHKey.parsePrivate(value) } catch { fail("私钥解析失败：\(error)") }
+            guard let blob = parsed.publicKeyBlob,
+                  let line = SSHKey.publicKeyLine(blob: blob, comment: args.flag("comment") ?? item.name) else {
+                fail("这把钥匙推不出公钥（老式 PEM？），进不了 iCloud")
+            }
+            let pubPath = dir.appendingPathComponent(item.name + ".pub").path
+            let pfd = open(pubPath, O_WRONLY | O_CREAT | (args.bool("force") ? O_TRUNC : O_EXCL), mode_t(0o644))
+            guard pfd >= 0 else {
+                fail(errno == EEXIST ? "\(pubPath) 已存在，不给覆盖（要覆盖加 --force）"
+                                     : "写 \(pubPath) 失败：\(String(cString: strerror(errno)))")
+            }
+            _ = fchmod(pfd, mode_t(0o644))
+            let n = Data(line.utf8).withUnsafeBytes { buf in write(pfd, buf.baseAddress, buf.count) }
+            close(pfd)
+            guard n > 0 else { fail("写 \(pubPath) 不完整") }
+            vault.recordAudit(actor: "cli:uid\(getuid())", action: AuditAction.export, project: item.projectSlug,
+                              item: item.name, kind: item.kind.rawValue, ok: true, detail: "icloud pub=\(pubPath)")
+            out("公钥 → \(pubPath)（0644）")
+            out("  私钥不进同步盘（明文进 iCloud Drive = 进每一台设备的磁盘与每次备份）。要到别的机器：")
+            out("    keyland sync push        # 加密容器进 iCloud 的 keyland/，另一台 pull")
+            out("    或菜单栏那一行 ⌥-点「分享…」/ export ssh --dest 导出文件，交给 1Password 那类应用")
+            out("  Apple 自家的 iCloud 钥匙串 SSH 通道第三方进不去（com.apple.ssh.passphrases 只给 Apple 的 ssh）；")
+            out("  keyland 走自己的 access group 那条路要 provisioning profile 签名 —— 签名到位就做（roadmap）")
+        } else {
+        // --dest 可以是目录（写进 <目录>/<条目名>）或完整文件路径
+        let rawDest = ((args.flag("dest") ?? "~/.ssh/\(item.name)") as NSString).expandingTildeInPath
+        var destIsDir: ObjCBool = false
+        let dest = (FileManager.default.fileExists(atPath: rawDest, isDirectory: &destIsDir) && destIsDir.boolValue)
+            ? (rawDest as NSString).appendingPathComponent(item.name)
+            : rawDest
         let value = try vault.reveal(item: item, actor: "cli:uid\(getuid())")
         // O_EXCL：默认拒绝覆盖已有私钥，覆盖要显式 --force；权限靠 open 的 mode + fchmod 兜住 umask 窗口
         let flags = O_WRONLY | O_CREAT | (args.bool("force") ? O_TRUNC : O_EXCL)
@@ -854,6 +914,25 @@ func dispatch() throws {
         _ = fchmod(fd, mode_t(0o600))
         close(fd)
         guard written == value.count else { fail("写 \(dest) 不完整（\(written)/\(value.count) B）") }
+        // 公钥跟着出去一份：<dest>.pub。是公开材料，但没有它这把钥匙就装不到任何地方。
+        var pubNote = ""
+        if let parsed = try? SSHKey.parsePrivate(value), let blob = parsed.publicKeyBlob,
+           let line = SSHKey.publicKeyLine(blob: blob, comment: item.name) {
+            let pubPath = dest + ".pub"
+            let pfd = open(pubPath, O_WRONLY | O_CREAT | (args.bool("force") ? O_TRUNC : O_EXCL), mode_t(0o644))
+            if pfd >= 0 {
+                _ = fchmod(pfd, mode_t(0o644))   // 进程 umask 是 0077，不补这下公钥也是 0600（公钥该 0644）
+                let n = Data(line.utf8).withUnsafeBytes { buf in write(pfd, buf.baseAddress, buf.count) }
+                close(pfd)
+                pubNote = n > 0 ? "，公钥 \(pubPath)" : "（\(pubPath) 没写完整）"
+            } else {
+                pubNote = errno == EEXIST
+                    ? "（\(pubPath) 已存在，没动它）"
+                    : "（\(pubPath) 写不了：\(String(cString: strerror(errno)))）"
+            }
+        } else {
+            pubNote = "（老式 PEM 推不出公钥，没有 .pub —— 用 keyland verify ssh --pub 对一下指纹）"
+        }
         vault.recordAudit(actor: "cli:uid\(getuid())", action: AuditAction.export, project: item.projectSlug,
                           item: item.name, kind: item.kind.rawValue, ok: true, detail: "dest=\(dest) bytes=\(value.count)")
         var suffix = ""
@@ -865,7 +944,56 @@ func dispatch() throws {
             guard r.rc == 0 else { fail("ssh-add 失败（rc=\(r.rc)）：\(r.err.trimmingCharacters(in: .whitespacesAndNewlines))") }
             suffix = "，已 ssh-add\(args.bool("ssh-add") ? " --apple-use-keychain" : "")"
         }
-        out("导出 \(item.projectSlug)/\(item.name) → \(dest)（0600，\(value.count) B）\(suffix)")
+        out("导出 \(item.projectSlug)/\(item.name) → \(dest)（0600，\(value.count) B）\(pubNote)\(suffix)")
+        }
+
+    case "install":
+        // 把公钥装到目标主机的 ~/.ssh/authorized_keys（ssh-copy-id 干的事，去重按整行比）。
+        // 私钥不出本机：连接走这台机器的 ssh，签名走 keyland 自己的 agent。
+        let sub = args.need(0, "install 子命令：ssh")
+        guard sub == "ssh" else { fail("install 只支持 ssh") }
+        let name = positionalName(fallbackHint: "要装的 ssh_key 条目名")
+        guard let target = args.flag("target"), !target.isEmpty else {
+            fail("得给 --target user@host（公钥装到那台机器的 ~/.ssh/authorized_keys）")
+        }
+        let vault = openVault()
+        guard let item = try vault.item(slug: projectSlug, name: name, kind: .sshKey, environment: args.flag("env")) else {
+            fail("\(projectSlug) 里没有 ssh_key \(name)")
+        }
+        let value = try vault.reveal(item: item, actor: "cli:uid\(getuid())")
+        let parsed: ParsedSSHKey
+        do { parsed = try SSHKey.parsePrivate(value) } catch { fail("私钥解析失败：\(error)") }
+        guard let blob = parsed.publicKeyBlob else {
+            fail("老式 PEM 推不出公钥，装不了；先 ssh-keygen 把它转成 openssh 格式再存进来")
+        }
+        guard let line = SSHKey.publicKeyLine(blob: blob, comment: args.flag("comment") ?? item.name) else {
+            fail("公钥行拼不出来（blob 坏了）")
+        }
+        let script = SSHInstall.remoteScript(pubLine: line)
+        var sshArgs = [String]()
+        if let port = args.flag("port") { sshArgs += ["-p", port] }
+        sshArgs += [target, script]
+        if args.bool("dry-run") {
+            out("（dry-run，没连）要装的公钥：\(line)")
+            out("ssh \(sshArgs.map { SSHInstall.shellQuote($0) }.joined(separator: " "))")
+        } else {
+            let r = runToolCapturingStdout("/usr/bin/ssh", sshArgs)
+            guard r.rc == 0 else {
+                fail("ssh 退出码 \(r.rc)（ssh 自己的话在上面；想先看看会跑什么就加 --dry-run）")
+            }
+            let said = r.out.trimmingCharacters(in: .whitespacesAndNewlines)
+            let fingerprint = parsed.fingerprint ?? "无指纹"
+            if said.contains("already") {
+                out("\(target) 上已经装过这一条了，没重复写（\(fingerprint)）")
+            } else if said.contains("added") {
+                out("装好了：\(target) 的 authorized_keys 多了这一条（\(fingerprint)）")
+            } else {
+                out("ssh 跑完了（rc=0），但它没说 added/already —— 自己上去看一眼 ~/.ssh/authorized_keys")
+            }
+            vault.recordAudit(actor: "cli:uid\(getuid())", action: AuditAction.export,
+                              project: item.projectSlug, item: item.name, kind: item.kind.rawValue,
+                              ok: true, detail: "install ssh → \(target) \(fingerprint)")
+        }
 
     case "verify":
         let sub = args.need(0, "verify 子命令：ssh")

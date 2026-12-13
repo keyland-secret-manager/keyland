@@ -255,3 +255,23 @@ public enum SSHKey {
         return comment.isEmpty ? "\(type) \(b64)" : "\(type) \(b64) \(comment)"
     }
 }
+
+/// 把公钥装到目标主机（`keyland install ssh --target`）用的远端命令。
+///
+/// 公钥行是 `类型 base64 comment`，comment 里什么字符都可能出现 —— 不转义就是注入
+/// （`keyland install` 会把这行拼进远端 shell）。整行用单引号包住，行里的单引号按
+/// shell 规矩拆开重拼。
+public enum SSHInstall {
+    public static func shellQuote(_ s: String) -> String {
+        "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    }
+
+    /// 幂等：整行比对（`grep -qxF`），装过就不重复写。输出 `already` / `added` 让调用方报人话。
+    public static func remoteScript(pubLine: String) -> String {
+        let q = shellQuote(pubLine)
+        return "umask 077; mkdir -p ~/.ssh && chmod 700 ~/.ssh; "
+            + "touch ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys; "
+            + "if grep -qxF \(q) ~/.ssh/authorized_keys; then echo already; "
+            + "else printf '%s\\n' \(q) >> ~/.ssh/authorized_keys && echo added; fi"
+    }
+}

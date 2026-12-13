@@ -131,12 +131,15 @@ OWN_KEY 的到期时间：2027-01-31 00:00:00
 ## SSH 私钥
 
 ```
-keyland export ssh --name NAME [--dest ~/.ssh/NAME] [--force] [--ssh-add|--ssh-add-plain]
+keyland export ssh --name NAME [--icloud] [--dest PATH|目录] [--force] [--ssh-add|--ssh-add-plain]
+keyland install ssh --name NAME --target user@host [--port N] [--comment C] [--dry-run]
 keyland verify ssh --name NAME --pub PATH
 ```
 
-- `export ssh` 用 `O_CREAT|O_EXCL` + `fchmod`,权限精确 `0600`;目标已存在就拒绝,除非 `--force`。审计记 `dest=./out_id bytes=399`。
-- `--ssh-add` 之后走 `ssh-add --apple-use-keychain`(让 Apple 的钥匙串记口令),`--ssh-add-plain` 只 `ssh-add`。
+- `export ssh` 用 `O_CREAT|O_EXCL` + `fchmod`，权限精确 `0600`；目标已存在就拒绝，除非 `--force`。审计记 `dest=./out_id bytes=399`。`--dest` 给目录就写进 `<目录>/<条目名>`；公钥跟着写一份 `<dest>.pub`（`0644` —— 进程 umask 是 0077，得显式补这下）。
+- `--ssh-add` 之后走 `ssh-add --apple-use-keychain`（让 Apple 的钥匙串记口令），`--ssh-add-plain` 只 `ssh-add`。
+- `install ssh --target user@host` 把公钥**直接装到目标主机**的 `~/.ssh/authorized_keys`（ssh-copy-id 干的事）：整行 `grep -qxF` 去重，装过就说"已装过"不重复写；远端只跑一段固定 shell（公钥行整条单引号包住，comment 里的引号按 shell 规矩拆开 —— 不转义就是注入）。**私钥不出本机**：连接走这台机器的 ssh（agent 就是 keyland），密码/2FA 提示原样出现在终端。`--dry-run` 只打公钥与将要跑的命令。
+- `--icloud` 只把**公钥**写进 iCloud Drive 的 `keyland/ssh/`（0644，公开材料随便放）；**私钥不进任何同步盘** —— 要到别的机器走 `keyland sync push`（加密容器），要装进别的应用走菜单栏的 ⌥-「分享…」（私钥要两步确认，只分享导出的文件）。Apple 自家的 iCloud 钥匙串 SSH 通道第三方进不去（`com.apple.ssh.passphrases` 只给 Apple 签名的 `ssh` 存口令）；keyland 走自己的 access group 那条路要 provisioning profile 签名，签名到位就做（[roadmap](roadmap.md)）。
 - `verify ssh` 要比对三方指纹:库里存的 hint、从库里字节推的、`--pub` 文件里的。`--pub` 得是**文件路径**(`ssh-keygen -y -f 私钥 > x.pub` 的产物),不支持 stdin。
 
 ## 常驻 agent

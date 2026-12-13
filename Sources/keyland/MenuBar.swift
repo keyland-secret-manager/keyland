@@ -33,6 +33,8 @@ final class MenuBarController: NSObject, NSMenuDelegate, NSSearchFieldDelegate, 
     /// 状态格那张图是哪一档来的（bundle 里的 template / SF Symbol / 一个字符）。
     /// 菜单栏图标在刘海机型上会被挤进溢出区，截图拍不到 —— 这行是唯一能验它画的是什么的地方。
     private var statusIconSource = "还没装"
+    /// 分享面板得留引用：出作用域就释放，面板一闪就没了。
+    private var sharePicker: NSSharingServicePicker?
     private let search = MenuSearchField()
     private var query: String?
     private var lastPort: UInt16 = 0
@@ -143,6 +145,7 @@ final class MenuBarController: NSObject, NSMenuDelegate, NSSearchFieldDelegate, 
             var marks: [String] = []
             if !it.isEnabled { marks.append("禁用") }
             if it.view != nil { marks.append("view:\(type(of: it.view!))") }
+            if it.isAlternate { marks.append("⌥ 备选") }
             if it.image != nil { marks.append("有图标") }
             let mark = marks.isEmpty ? "" : "  {" + marks.joined(separator: ",") + "}"
             lines.append("  \(it.title)\(mark)")
@@ -250,7 +253,7 @@ final class MenuBarController: NSObject, NSMenuDelegate, NSSearchFieldDelegate, 
         case .success(let m):
             if !m.expiring.isEmpty {
                 menu.addItem(header("将到期 / 已过期"))
-                for row in m.expiring { menu.addItem(rowItem(row)) }
+                for row in m.expiring { addRow(row, to: menu) }
                 menu.addItem(.separator())
             }
             if m.groups.isEmpty {
@@ -261,7 +264,7 @@ final class MenuBarController: NSObject, NSMenuDelegate, NSSearchFieldDelegate, 
             }
             for g in m.groups {
                 menu.addItem(header(g.projectName))
-                for row in g.rows { menu.addItem(rowItem(row)) }
+                for row in g.rows { addRow(row, to: menu) }
             }
             menu.addItem(.separator())
             if m.sshLocked > 0 {
@@ -401,6 +404,105 @@ final class MenuBarController: NSObject, NSMenuDelegate, NSSearchFieldDelegate, 
     }
 
     // MARK: - 剪贴板
+
+    // MARK: - 分享（⌥ 备选行）
+    //
+    // 公钥是公开材料，文本直接进分享面板；**私钥只分享导出的文件**，而且两步确认 ——
+    // 明文贴进分享面板就是贴进对方应用的剪贴板历史，收不回来。
+
+    /// 一行条目 = 主行走复制 + （ssh_key 再来一条 ⌥ 备选走分享）。
+    private func addRow(_ row: MenuRow, to menu: NSMenu) {
+        menu.addItem(rowItem(row))
+        if row.kind == .sshKey { menu.addItem(shareItem(row)) }
+    }
+
+    private func shareItem(_ row: MenuRow) -> NSMenuItem {
+        let it = NSMenuItem(title: "分享 \(row.name)…", action: #selector(shareValue(_:)), keyEquivalent: "")
+        it.target = self
+        it.representedObject = RowTag(id: row.id, name: row.name)
+        it.isAlternate = true
+        it.keyEquivalentModifierMask = [.option]
+        it.toolTip = "按住 ⌥ 点这一行：分享公钥文本，或者（要确认）私钥文件"
+        return it
+    }
+
+    @objc private func shareValue(_ sender: NSMenuItem) {
+        guard let tag = sender.representedObject as? RowTag else { return }
+        statusItem?.menu?.cancelTracking()   // 菜单的模态跟踪里弹面板会死锁
+        let alert = NSAlert()
+        alert.messageText = "分享 \(tag.name)"
+        alert.informativeText = "公钥是公开材料，随便分享。私钥离开 keyland 之后就归对方管 —— 只分享导出的文件，不贴明文。"
+        alert.addButton(withTitle: "公钥（文本）")
+        alert.addButton(withTitle: "私钥（文件…）")
+        alert.addButton(withTitle: "取消")
+        switch alert.runModal() {
+        case .alertFirstButtonReturn: sharePublic(tag)
+        case .alertSecondButtonReturn: confirmAndSharePrivate(tag)
+        default: break
+        }
+    }
+
+    private func sharePublic(_ tag: RowTag) {
+        let outcome: Result<String, Error> = service.onWork {
+            do {
+                guard let item = try vault.item(id: tag.id) else {
+                    throw KeylandError("条目不在了（也许刚被删掉）：\(tag.name)")
+                }
+                var value = try vault.reveal(item: item, actor: "menu-share")
+                defer { Util.wipe(&value) }
+                let parsed = try SSHKey.parsePrivate(value)
+                guard let blob = parsed.publicKeyBlob,
+                      let line = SSHKey.publicKeyLine(blob: blob, comment: item.name) else {
+                    throw KeylandError("这把钥匙推不出公钥（老式 PEM？）")
+                }
+                return .success(line)
+            } catch { return .failure(error) }
+        }
+        switch outcome {
+        case .failure(let e): complain("\(tag.name)：\(e)")
+        case .success(let line): presentShare(items: [line])
+        }
+    }
+
+    private func confirmAndSharePrivate(_ tag: RowTag) {
+        let alert = NSAlert()
+        alert.messageText = "把 \(tag.name) 的私钥文件交给别的应用？"
+        alert.informativeText = "分享出去的是这把钥匙的副本（0600 的临时文件），1Password / Secretive 那类应用会收进自己的库"
+            + " —— 从那一刻起那份副本归它管，keyland 收不回。公钥不需要这一步。"
+        alert.addButton(withTitle: "分享私钥文件")
+        alert.addButton(withTitle: "算了")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        let outcome: Result<URL, Error> = service.onWork {
+            do {
+                guard let item = try vault.item(id: tag.id) else {
+                    throw KeylandError("条目不在了（也许刚被删掉）：\(tag.name)")
+                }
+                let value = try vault.reveal(item: item, actor: "menu-share")
+                let dest = URL(fileURLWithPath: NSTemporaryDirectory())
+                    .appendingPathComponent("keyland-share-\(item.name)-\(UUID().uuidString.prefix(8))")
+                try value.write(to: dest, options: .atomic)
+                try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: dest.path)
+                return .success(dest)
+            } catch { return .failure(error) }
+        }
+        switch outcome {
+        case .failure(let e): complain("\(tag.name)：\(e)")
+        case .success(let file):
+            presentShare(items: [file])
+            // 面板是异步收件：给对方应用留 60 秒把文件收走，然后把临时副本删掉
+            delay(60) { try? FileManager.default.removeItem(at: file) }
+        }
+    }
+
+    private func presentShare(items: [Any]) {
+        guard let button = statusItem?.button else {
+            complain("没有菜单栏按钮，分享面板没有锚点")
+            return
+        }
+        let picker = NSSharingServicePicker(items: items)
+        picker.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        sharePicker = picker
+    }
 
     /// NSPasteboard 没有"到点自动清"这件事，只能自己定时。判 `changeCount` 是必须的：
     /// 用户在这期间复制了别的东西，我们把人家的心血清掉，比不清更糟。
