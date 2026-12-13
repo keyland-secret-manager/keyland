@@ -1307,10 +1307,8 @@ func dispatch() throws {
             let tick = tickSeconds(args.flag("tick"))
             try rt.service.onWork { try rt.jobs.prepare() }
             attachJobTick(rt.jobs, service: rt.service, interval: tick, logPath: logPath)
-            if !CenterNotifier.available {
-                // §6.2：裸二进制拿不到通知授权。不装死，也不静默 no-op —— 菜单里明写一行
-                controller.notices = ["通知不可用：到期提醒只能打印，真通知要跑打包好的 Keyland.app"]
-            }
+            // 通知通不通由菜单自己那一行检测显示（允许 / 被关 / 没问过 / 没打包四种都分开写），
+            // 不再在这里塞固定文案：§6.2 不许静默 no-op，而"没打包"只是四种原因里的一种。
             // Ctrl-C / kill 也要走 stop()，别留下没人听的 socket（和 serve 同一个理由）
             rt.service.handleSignals()
             Thread.detachNewThread { rt.service.run(); rt.service.stop() }
@@ -1335,7 +1333,10 @@ func dispatch() throws {
             let printMenu = args.bool("print-menu")
             controller.start {
                 if let q { controller.setQuery(q) }
-                if printMenu { out("菜单（未弹开）：\n" + controller.menuDump()) }
+                if printMenu {
+                    // 先等通知状态问回来再打，否则 dump 里那一行有没有全看运气
+                    controller.refreshNotifyStatus { out("菜单（未弹开）：\n" + controller.menuDump()) }
+                }
                 if let click {
                     out("点 \(click)：" + (controller.clickRow(named: click) ? "已触发" : "菜单里没有这一行"))
                 }

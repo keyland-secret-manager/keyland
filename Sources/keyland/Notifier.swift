@@ -112,6 +112,64 @@ struct CenterNotifier: Notifier {
         }
     }
 
+    /// 菜单栏里那一行"通知检测"的文案：允许/被关/没问过/压根没打包，四种状态分开写。
+    /// 异步回话，`done` 在主线程上调。
+    static func line(_ done: @escaping (String) -> Void) {
+        guard available else {
+            done("通知：不可用（这个进程没有 bundle id，提醒只能进日志）")
+            return
+        }
+        UNUserNotificationCenter.current().getNotificationSettings { settings in
+            let text: String
+            switch settings.authorizationStatus {
+            case .authorized:
+                text = "通知：允许（\(alertText(settings.alertStyle))｜声音 \(settings.soundSetting == .enabled ? "开" : "关")）"
+            case .provisional:
+                text = "通知：只进通知中心，不弹横幅"
+            case .denied, .notDetermined:
+                text = "通知：" + (Self.blocker(settings.authorizationStatus) ?? "状态未知")
+            @unknown default:
+                text = "通知：状态未知"
+            }
+            DispatchQueue.main.async { done(text) }
+        }
+    }
+
+    private static func alertText(_ s: UNAlertStyle) -> String {
+        switch s {
+        case .banner: return "横幅"
+        case .alert: return "对话框"
+        case .none: return "不显示提醒"
+        @unknown default: return "样式未知"
+        }
+    }
+
+    /// 现在的授权状态。回调式 API 的唯一同步读法；**别在主线程调**（这里是等系统回话）。
+    static func snapshot() -> UNNotificationSettings? {
+        guard available else { return nil }
+        var got: UNNotificationSettings?
+        let sem = DispatchSemaphore(value: 0)
+        UNUserNotificationCenter.current().getNotificationSettings { s in got = s; sem.signal() }
+        guard sem.wait(timeout: .now() + 5) == .success else { return nil }
+        return got
+    }
+
+    /// 通知发不出去时该说什么，nil = 能发。**这一条存在理由**：授权框只有第一次会弹，
+    /// 错过了（或者 bundle 没注册被系统代拒）系统就把决定记成"关"，之后 `add()` 只是安静地被丢掉
+    /// —— 代码全对、日志全干净、用户什么都没收到。§6.2 定的就是不许这样静默。
+    static func blocker(_ status: UNAuthorizationStatus) -> String? {
+        switch status {
+        case .denied:
+            return "通知被关了：到期提醒发不出去。系统设置 › 通知与音效 › keyland 里打开"
+        case .notDetermined:
+            return "还没允许通知：第一次运行弹的那个框要点「允许」，或者去系统设置 › 通知与音效 › keyland 打开"
+        case .authorized, .provisional, .ephemeral:
+            return nil
+        @unknown default:
+            return nil
+        }
+    }
+
     func deliver(_ requests: [NotificationRequest]) {
         guard Self.available else {
             for r in requests { NSLog("keyland: 通知发不出去（没有 bundle id）：%@｜%@", r.title, r.body) }
@@ -127,6 +185,13 @@ struct CenterNotifier: Notifier {
             center.add(req) { error in
                 if let error { NSLog("keyland: 通知没发出去：%@", error.localizedDescription) }
             }
+        }
+        // 授权没到位时上面那些 add 会被系统静默吞掉（不报错），所以自己补一行日志。
+        // 后台去问，绝不在这儿等：job 的 tick 线程卡 5 秒不划算。
+        DispatchQueue.global(qos: .utility).async {
+            guard let settings = Self.snapshot(),
+                  let text = Self.blocker(settings.authorizationStatus) else { return }
+            for r in requests { NSLog("keyland: %@｜本来要发：%@｜%@", text, r.title, r.body) }
         }
     }
 }

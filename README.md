@@ -54,7 +54,7 @@ keyland backup --gen-passphrase                  # 抄下那条一次性口令;�
 | 给官方 CLI 读 | `infisical secrets-manager secrets export / run --domain=http://127.0.0.1:<port>` 拿到的是我们库里的值(json / dotenv / yaml 都对得上官方 Go CLI 的格式) |
 | 整库备份 | `keyland backup` 出 `.klb`(PBKDF2-HMAC-SHA512 60 万轮或本机 KEK);换机器逐条校验后写库,动手前自动留一份 pre-restore;口令可托管进钥匙串(`--no-keychain` 关掉,`--icloud-sync` 才跟着换机器) |
 | 打成 app | `Scripts/build-app.sh` 出 `dist/Keyland.app`(`LSUIElement`、无 Dock、双击就是起 agent + 菜单栏):同一段提醒代码在 bundle 里发的就是真通知,`ui notify` 自查授权停在哪一格 |
-| 菜单栏 | `keyland ui run`:列表 / 打字搜索 / 点一行复制(默认 15 秒后清掉剪贴板,且只在内容仍是自己时清),到期条目单列一组标"还剩 3 天 / 已过期 2 天" |
+| 菜单栏 | `keyland ui run`:列表 / 打字搜索 / 点一行复制 / 页脚下面一行**通知检测**(允许·被关·没问过·没打包 四种分开写)(默认 15 秒后清掉剪贴板,且只在内容仍是自己时清),到期条目单列一组标"还剩 3 天 / 已过期 2 天" |
 | token 生成与轮换 | 本地能造的四类（`hex32`/`github-webhook`/`base64url32`/`base62-40`）`keyland gen` / `add --format` 直接造、`rotate` 换新的盖上（旧值进 `item_history`，`history` 看版本）；GitHub PAT、AWS、Stripe、JWT **只校验形状不生成**（本地拼的形状对但没人认），粘贴截断当场就报 |
 | 到期提醒与定期清理 | `keyland serve` / `ui run` 里的 30 秒 tick 扫 `job` 表:还剩 7 天 / 1 天 / 已过期 各提醒一次(不刷屏,续期后重新提醒),备份按保留数剪(本地 14、云端 7);`keyland jobs ls \| run` 手跑 |
 | 审计 | 每次签名 / 读取 / 备份 / 恢复 / 读托管口令落一行,只记指纹、字节数、文件名、口令来源,不记明文也不记口令 |

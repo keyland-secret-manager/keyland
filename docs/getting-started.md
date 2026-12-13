@@ -152,7 +152,7 @@ dist/Keyland.app/Contents/MacOS/keyland ui notify    # 通知到底通不通、�
 三个坑，都是实测踩到的：
 
 1. **打完得注册**。脚本已经替你做了 `lsregister -f`；手工把 `.app` 挪走之后要再来一次，否则 `requestAuthorization` 直接回「Notifications are not allowed for this application」——**连授权框都不弹**，看着像程序坏了。
-2. **授权只有一次**。第一次跑弹的那个框点了「不允许」（或者没注册被系统代拒），之后只能去 系统设置 › 通知 › keyland 打开，命令行改不了。`ui notify` 会告诉你现在停在哪一格。
+2. **授权只有一次**。第一次跑弹的那个框点了「不允许」（或者没注册被系统代拒），之后只能去 系统设置 › 通知 › keyland 打开，命令行改不了（`tccutil reset` 也不管这个）。所以现在菜单栏里有一行**通知检测**：`通知：允许（横幅｜声音 开）` / `通知被关了…` / `还没允许通知…` / `不可用（没有 bundle id）` 四种分开写，每次打开菜单后台刷一次；发不出去的时候 `agent.log` 里也会留下「本来要发：…」那行。命令行侧同一份状态用 `ui notify` 问。
 3. **ad-hoc 签名照样会重弹钥匙串**。`codesign -s -` 够跑够发通知，但每次重编译 CDHash 都变，登录钥匙串会重新问一次授权。这条要等 Developer ID 签名才消失：`Scripts/build-app.sh --identity "Developer ID Application: …"`，再 `xcrun notarytool submit`。
 
 装成开机启动（headless，没有菜单栏，但进程还在 bundle 里，所以通知是真的）：

@@ -37,6 +37,10 @@ final class MenuBarController: NSObject, NSMenuDelegate, NSSearchFieldDelegate, 
     /// 不是库里的数据，所以不进 `MenuModel`，由起菜单的人塞进来。
     var notices: [String] = []
 
+    /// "通知检测"那一行：允许 / 被关 / 没问过 / 压根没打包。每次打开菜单后台刷一次，
+    /// 显示的是上一次问到的结果（问系统是异步的，不能让菜单等它）。
+    private var notifyLine: String?
+
     /// 社区约定：剪贴板管理器看到这一条就知道"这是密码，别归档、别同步"
     /// （unindented.org 2009 年那篇 pasteboard 文章起的惯例，KeePassXC/1Password 都写它）
     private static let concealedType = NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType")
@@ -74,6 +78,7 @@ final class MenuBarController: NSObject, NSMenuDelegate, NSSearchFieldDelegate, 
         menu.autoenablesItems = false
         menu.delegate = self
         item.menu = menu
+        refreshNotifyStatus()   // 预问一次，免得第一次打开时那一行是空的
         statusItem = item
 
         search.frame = NSRect(x: 0, y: 0, width: 240, height: 22)
@@ -169,7 +174,23 @@ final class MenuBarController: NSObject, NSMenuDelegate, NSSearchFieldDelegate, 
     // MARK: - NSMenuDelegate
 
     /// 打开菜单那一刻重建 —— 这就是唯一的刷新时机（§6.2），不轮询也不监听文件。
+    /// 问一次系统的通知状态：这次问到的，下次打开就显示。菜单不能等系统回话（那是异步的），
+    /// 所以第一遍靠 `start()` 里那次预问。`then` 在文案落定之后跑 —— `ui smoke` 靠它把这一行
+    /// 打进 dump，而不是赌异步什么时候回。
+    func refreshNotifyStatus(_ then: @escaping () -> Void = {}) {
+        let before = notifyLine
+        CenterNotifier.line { [weak self] text in
+            guard let self else { then(); return }
+            self.notifyLine = text
+            // 文案变了就重画用户看到的那一个 NSMenu：`populate` 在 `start()` 里跑得比这次回话早，
+            // 不重画这一行就永远进不去菜单（`menuDump` 读的也是同一个实例）。
+            if before != text, let menu = self.statusItem?.menu { self.populate(menu) }
+            then()
+        }
+    }
+
     func menuWillOpen(_ menu: NSMenu) {
+        refreshNotifyStatus()
         populate(menu)
         // 菜单窗口是刚建的，view 的 window 要到下一轮才有；不等这一步就得点一下才聚焦。
         // 而且只能挂 common 模式的 timer：紧接着就是模态事件跟踪，asyncAfter 在那儿根本不跑
@@ -239,6 +260,12 @@ final class MenuBarController: NSObject, NSMenuDelegate, NSSearchFieldDelegate, 
                                   action: nil, keyEquivalent: "")
             foot.isEnabled = false
             menu.addItem(foot)
+        }
+
+        if let line = notifyLine {
+            let hint = NSMenuItem(title: line, action: nil, keyEquivalent: "")
+            hint.isEnabled = false
+            menu.addItem(hint)
         }
 
         for n in notices {
