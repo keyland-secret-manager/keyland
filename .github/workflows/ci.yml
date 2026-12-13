@@ -15,3 +15,33 @@ jobs:
         run: swift build
       - name: Test
         run: swift test
+
+      # 真跑一遍 CLI。CI 里的钥匙串不可用（未签名二进制访问会被阻塞），所以走文件 KEK ——
+      # 每次调用都会打警告，那是有意的。
+      - name: CLI end-to-end
+        env:
+          KEYLAND_HOME: ${{ runner.temp }}/vault
+          KEYLAND_INSECURE_KEK_FILE: ${{ runner.temp }}/kek
+        run: |
+          bin="$(swift build --show-bin-path)/keyland"
+          "$bin" init
+          printf '%s' ghp_Example36charsHere00000000000000 | "$bin" add GITHUB_TOKEN --stdin
+          "$bin" add webhook_secret --format github-webhook
+          "$bin" expires GITHUB_TOKEN --expires 2027-01-31
+          "$bin" ls
+          "$bin" jobs ls
+          "$bin" ui dump
+          "$bin" audit --limit 10
+          # 取回来的必须还是那一条：整条链（信封、AAD、版本）在 CI 里也对得上
+          test "$("$bin" get GITHUB_TOKEN)" = "ghp_Example36charsHere00000000000000"
+
+      # 打包脚本自己是 bash + plutil + iconutil + codesign，坏起来很安静（今天 `$app（` 这种
+      # 全角括号就让它 unbound variable 了），所以每次 push 都真打一遍。
+      - name: Package Keyland.app
+        run: ./Scripts/build-app.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Keyland-app-unsigned
+          path: dist/Keyland.app
+          if-no-files-found: error

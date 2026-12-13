@@ -80,7 +80,9 @@ Scripts/build-app.sh            # dist/Keyland.app:菜单栏 + 真通知要跑�
 
 零第三方 SwiftPM 依赖:`SQLite` 走系统库(`Sources/CSQLite` 的 modulemap),加密走 `CryptoKit`(AES-GCM / HKDF / Curve25519)+ `CommonCrypto`(AES-CTR、PBKDF2、openssh bcrypt-PBE)。理由是这是管密钥的东西,不想把供应链当信任边界的一部分。
 
-CI 在 macos-14 / macos-15 / macos-26 + Swift 6.2 与 6.3 上跑,并且把**未签名的 `keyland` 二进制存成 artifact**——因为未签名产物在 CI 里访问钥匙串会被阻塞,测试用 `KEYLAND_INSECURE_KEK_FILE` 走文件 KEK(每次调用都会打警告)。想直接用别人编的那份:Actions → 最新 run → `keyland-<runner>-swift<版本>`,拿下来 chmod +x 即可,但请自己承担未签名产物的风险。
+CI（`.github/workflows/ci.yml`）在 `macos-latest` 上做四件事：`swift build` + `swift test`；**真跑一遍 CLI**（`init → add --stdin → add --format → expires → ls → jobs ls → ui dump → audit`，最后 `get` 回来的值必须和存进去的字节相同）；`./Scripts/build-app.sh` 打一次包（plist / 图标 / ad-hoc 签名 / `lsregister`，脚本坏不起来自安静）；把 `dist/Keyland.app` 存成 artifact。钥匙串在 CI 里不可用（未签名二进制访问会被阻塞），所以这些步骤走 `KEYLAND_INSECURE_KEK_FILE` 文件 KEK，每次调用都会打警告。
+
+想直接用别人编的那份：Actions → 最新 run → `Keyland-app-unsigned`。那是 **ad-hoc 签名**：换台机器 Gatekeeper 会拦，重编译一次 CDHash 就变、钥匙串会重新弹授权。自己 `swift build -c release` 或 `Scripts/build-app.sh` 才是日常路子。
 
 ## 仓库结构
 
