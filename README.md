@@ -82,7 +82,7 @@ Scripts/build-app.sh            # dist/Keyland.app:菜单栏 + 真通知要跑�
 
 CI（`.github/workflows/ci.yml`）在 `macos-latest` 上做四件事：`swift build` + `swift test`；**真跑一遍 CLI**（`init → add --stdin → add --format → expires → ls → jobs ls → ui dump → audit`，最后 `get` 回来的值必须和存进去的字节相同）；`./Scripts/build-app.sh` 打一次包（plist / 图标 / ad-hoc 签名 / `lsregister`，脚本坏不起来自安静）；把 `dist/Keyland.app` 存成 artifact。钥匙串在 CI 里不可用（未签名二进制访问会被阻塞），所以这些步骤走 `KEYLAND_INSECURE_KEK_FILE` 文件 KEK，每次调用都会打警告。
 
-想直接用别人编的那份：Actions → 最新 run → `Keyland-app-unsigned`。那是 **ad-hoc 签名**：换台机器 Gatekeeper 会拦，重编译一次 CDHash 就变、钥匙串会重新弹授权。自己 `swift build -c release` 或 `Scripts/build-app.sh` 才是日常路子。
+不想编也有现成的：[Releases](https://github.com/mizuka-wu/keyland/releases) 上 `keyland-<版本>-macos-arm64.tar.gz`（就一个二进制）与 `Keyland-<版本>.app.zip`（菜单栏那份，必须 `ditto -x -k` 解，`unzip` 会破坏签名），加一份 `SHA256SUMS`（`shasum -a 256 -c SHA256SUMS`）。**两份都是 ad-hoc 签名、没公证**：下载下来的 `.app` 得先 `xattr -dr com.apple.quarantine` 才打得开，而且重编译一次 CDHash 就变、钥匙串会重新弹授权 —— 所以日常还是 `swift build -c release` 更省事。发版动作就一句 `git tag v0.1.0 && git push origin v0.1.0`：`release.yml` 先核对 tag 与 `AgentRouter.version` 一致（不一致直接失败），再跑测试、打包、发出去。
 
 ## 仓库结构
 

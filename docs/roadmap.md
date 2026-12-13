@@ -23,7 +23,7 @@
 
 菜单栏、定期 job、认证失败进审计、`agent.log` 轮转、打包（M6-1）都落地了，剩下的都是"要身份才能做"和插件：
 
-1. Developer ID 签名 + 公证（脚本留了 `--identity`，之后加 `xcrun notarytool submit` 与 stapling），月底的 Apple Developer 到位就动。装了签名版才算"别人也能装"。
+1. Developer ID 签名 + 公证（脚本留了 `--identity`，之后加 `xcrun notarytool submit` 与 stapling），月底的 Apple Developer 到位就动。**发版链路已经通了**：打 tag → `release.yml` 核对 `AgentRouter.version` → 测试 → 打包 → `tar.gz` / `app.zip` / `SHA256SUMS` 发到 Release（`v0.1.0` 起）。差的正是签名这半：产物是 ad-hoc，别人下载要自己解隔离属性，所以"别人也能装"还不算说完。
 2. 通知那一下授权只能人点：第一次跑弹的框点了不允许（或未注册被系统代拒）之后，得去 系统设置 › 通知 › keyland 打开 —— 没有命令行开关。
 
 ## 然后:M5 —— token 特性

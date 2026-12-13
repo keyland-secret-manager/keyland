@@ -4,7 +4,19 @@
 
 ## 装
 
-没有 `.app`、没有 brew formula,目前只有源码构建:
+现成产物在 [Releases](https://github.com/mizuka-wu/keyland/releases)，装法两条：
+
+```zsh
+# 命令行那份：里面就一个二进制
+tar -xzf keyland-0.1.0-macos-arm64.tar.gz
+mkdir -p ~/.local/bin && install -m 0755 keyland ~/.local/bin/keyland
+
+# 带界面那份（菜单栏 + 系统通知）：必须用 ditto 解，unzip 会破坏签名
+mkdir -p ~/Applications && ditto -x -k Keyland-0.1.0.app.zip ~/Applications
+xattr -dr com.apple.quarantine ~/Applications/Keyland.app   # ad-hoc 签名、没公证，不解 Gatekeeper 拦
+```
+
+源码构建是推荐路子，三行：
 
 ```zsh
 git clone https://github.com/mizuka-wu/keyland && cd keyland
@@ -13,7 +25,7 @@ mkdir -p ~/bin && cp .build/release/keyland ~/bin/keyland   # 或 /opt/homebrew/
 keyland version                                             # keyland 0.1.0 (schema 1)
 ```
 
-要求 macOS 14+。没做 Developer ID 签名与公证,所以从源码编出来的二进制是未签名的:**每次重新编译,钥匙串都会认为它是新程序并重新弹窗**——这是 Apple 的 ACL 行为,不是 keyland 的 bug,处置办法见 [security-model.md](security-model.md) 末尾。
+没有 brew formula。要求 macOS 14+。没做 Developer ID 签名与公证,所以从源码编出来的二进制是未签名的:**每次重新编译,钥匙串都会认为它是新程序并重新弹窗**——这是 Apple 的 ACL 行为,不是 keyland 的 bug,处置办法见 [security-model.md](security-model.md) 末尾。
 
 ## 建库
 
