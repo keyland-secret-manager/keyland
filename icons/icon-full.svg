@@ -1,0 +1,35 @@
+<svg xmlns="http://w3.org" viewBox="0 0 256 256" width="256" height="256" fill="none">
+  <defs>
+    <linearGradient id="keyland-accent" x1="60" y1="60" x2="196" y2="196" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8" />
+      <stop offset="100%" stop-color="#10B981" />
+    </linearGradient>
+  </defs>
+
+  <!-- 圆角背景 -->
+  <rect x="16" y="16" width="224" height="224" rx="52" fill="#182032" />
+
+  <!-- 整体逆时针旋转 45 度保持倾斜美感 -->
+  <g transform="translate(29.7 18.4) rotate(-45 128 128)" stroke-linecap="round" stroke-linejoin="round">
+    <!-- 六边形钥匙头部外框 -->
+    <polygon
+      points="92,42 134,66 134,114 92,138 50,114 50,66"
+      stroke="#FFFFFF"
+      stroke-width="11"
+    />
+
+    <!-- 钥匙柄与齿 -->
+    <path
+      d="M 134 90 H 206 L 214 98 L 206 106 H 194 V 116 H 180 V 106 H 168 V 118 H 154 V 106 H 134"
+      stroke="#FFFFFF"
+      stroke-width="11"
+    />
+
+    <!-- 内部 >_ 终端提示符（随钥匙角度保持水平阅读感） -->
+    <g transform="rotate(45 92 90)">
+      <path d="M 73 79 L 87 90 L 73 101" stroke="#38BDF8" stroke-width="9" />
+      <line x1="94" y1="101" x2="111" y2="101" stroke="url(#keyland-accent)" stroke-width="9" />
+    </g>
+  </g>
+</svg>
+
