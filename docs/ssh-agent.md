@@ -79,7 +79,7 @@ $ ssh-add -l
 
 - 系统 `ssh` 那个"SSH 钥匙串"条目存的是**口令**不是私钥，在受限 access group `com.apple.ssh.passphrases` 里，只有 Apple 签名的 `/usr/bin/ssh` 持有该 entitlement —— 第三方应用读不到也写不了（`codesign -d --entitlements /usr/bin/ssh` 看得到）。
 - "Passwords 应用里的 SSH Keys"这个东西**不存在**：Passwords 支持的类型只有密码 / passkey / 验证码 / Wi-Fi / 共享组（Apple 支持文档 120758）。
-- 真正可行的系统机制是 **data protection keychain + 自有 access group（`<TEAM_ID>.<BUNDLE_ID>`）+ `kSecAttrSynchronizable`** —— 但它要 provisioning profile 签名的 bundle（裸命令行工具不行），而且 `ssh` 不会自动用它，得靠 agent 桥（keyland 自己就是 agent，这条正好）。签名身份到位就做（[roadmap](roadmap.md)）。
+- 真正可行的系统机制是 **data protection keychain + 自有 access group（`<TEAM_ID>.<BUNDLE_ID>`）+ `kSecAttrSynchronizable`** —— 但它要 provisioning profile 签名的 bundle，`ssh` 也不会自动用它。**keyland 不做这条**（2026-12-13 定）：上面三条已经覆盖"到别的机器 / 别的应用"，Apple 的通道本来就对第三方关闭。
 
 ## 出问题先看这几条
 

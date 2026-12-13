@@ -34,9 +34,7 @@
 
 ## 明确不做
 
-多用户 / RBAC / 组织、35 种云集成、PAM、PKI 与动态密钥、folders、服务端多实例协调(队列、分布式锁)、Webhook、E2EE 客户端加密(我们的模型就是"你自己机器上的服务端加密")、Linux/Windows、把官方 `infisical agent` 指到本机(地址硬编码,做不到)。
-
-## 攒着的待办(实测发现的,按值不值得做排)
+多用户 / RBAC / 组织、35 种云集成、PAM、PKI 与动态密钥、folders、服务端多实例协调(队列、分布式锁)、Webhook、E2EE 客户端加密(我们的模型就是"你自己机器上的服务端加密")、Linux/Windows、把官方 `infisical agent` 指到本机(地址硬编码,做不到)、SSH 私钥进 Apple 的 iCloud 钥匙串(自有 access group)—— 2026-12-13 定：导出到 iCloud + 加密库进 iCloud + 口令进钥匙串已经覆盖需求，不追 Apple 那条通道(它本来就对第三方关闭，见 [ssh-agent.md](ssh-agent.md))。
 
 | 事项 | 为什么值得 |
 |---|---|
@@ -48,4 +46,3 @@
 | 明文缓冲的强保证 | 现在清零是尽力;要做强保证得换自定义缓冲区 |
 | Secure Enclave / 硬件绑定 KEK | 换机就解不开是现在的代价,值不值得换要看备份做完之后的体验 |
 | 沙盒 + entitlements、Developer ID + 公证、brew formula | 发布三件套,需要先有签名身份 |
-| iCloud 钥匙串的自有 access group（SSH 私钥随 iCloud 钥匙串跨设备，keyland 自己当 agent 桥） | 要 provisioning profile 签名的 bundle —— Developer ID 到位就做；Apple 自家那条通道第三方进不去（见 [ssh-agent.md](ssh-agent.md)） |
