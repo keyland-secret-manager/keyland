@@ -20,10 +20,9 @@
 
 ## 在做：M4 剩下的边角
 
-菜单栏与定期 job 都落地了（上面 M4-3 / M4-4），只剩：
+菜单栏、定期 job、认证失败进审计与 `agent.log` 轮转都落地了（上面 M4-3 / M4-4 与 M4 边角那行），只剩打包：
 
-1. 审计补认证失败（`401`）条目；`agent.log` 加轮转（现在会长大）。
-2. 打包成 `Keyland.app`（`LSUIElement` + bundle id），装了它到期提醒才会真的进通知中心 —— `UNUserNotificationCenter` 硬要 bundle identifier。签名与公证等月底的 Apple Developer。
+1. 打包成 `Keyland.app`（`LSUIElement` + bundle id），装了它到期提醒才会真的进通知中心 —— `UNUserNotificationCenter` 硬要 bundle identifier。签名与公证等月底的 Apple Developer。
 
 ## 然后:M5 —— token 特性
 
