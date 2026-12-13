@@ -379,6 +379,15 @@ token 的形状、生成与轮换：
   keyland plugin call NAME HOOK [--name N] [--with-value] [--reason R]
                                                 直接调一个钩子，响应原样打出来（写插件时调试用）
 
+开关与更新（都存在库的 meta 里，跟着 KEYLAND_HOME 走；缺省都是开）：
+  keyland config                              看两个开关现在是什么
+  keyland config menu-bar on|off              .app 起来时要不要菜单栏图标（关了就只跑 agent）
+  keyland config cloud on|off                 允不允许往 iCloud 放东西（sync push / backup --cloud / export --icloud）
+  keyland update check                        问 GitHub 有没有新版（只读公开 releases；定期 job 每天也查一次，
+                                                有新版走通知，同一版不刷屏）
+  keyland link [PATH] [--force]               把自己软链到 PATH（默认 ~/.local/bin/keyland）——
+                                                一个 .app 就够了，CLI 就用 app 里那份
+
 给模型与 MCP 客户端用：
   keyland mcp [--allow-reveal]                   stdio 上的 MCP 服务（一行一条 JSON-RPC，客户端拉起子进程）
                                                 默认只给指纹、字节数与元数据；明文出口 item_get 是关的，
@@ -543,7 +552,7 @@ private func detachJobTick() {
 /// 子命令都在这下面跑；顶层兜住抛出的错误，别把 Swift 的 fatal error 甩给用户看。
 func dispatch() throws {
     // 多余的位置参数不该被静悄悄忽略：`add ssh X` 会默默存出一个名叫 "ssh" 的条目。
-    let maxPositional = ["export": 2, "verify": 2, "project": 2, "backup": 0, "recovery": 2, "mcp": 0, "plugin": 2, "install": 2][command] ?? 1
+    let maxPositional = ["export": 2, "verify": 2, "project": 2, "backup": 0, "recovery": 2, "mcp": 0, "plugin": 2, "install": 2, "config": 2][command] ?? 1
     if args.positional.count > maxPositional {
         fail("\(command) 最多 \(maxPositional) 个位置参数，多出来的是「\(args.positional[maxPositional])」（名字用位置参数，其余走 --kind/--name/--value-from-*）")
     }
@@ -862,6 +871,9 @@ func dispatch() throws {
             fail("\(projectSlug) 里没有 ssh_key \(name)")
         }
         if args.bool("icloud") {
+            guard Settings.isOn(vault, Settings.cloudKey) else {
+                fail("云开关是关的（keyland config cloud on 打开才往 iCloud 放东西）")
+            }
             // 公钥进 iCloud Drive：公开材料，随便放。私钥**不放**任何同步盘 —— 明文进 iCloud Drive
             // 就是进每一台设备的磁盘和每一次备份。要到别的机器：keyland sync push（加密容器）。
             guard let cloud = BackupStore.cloudDir() else {
@@ -1295,7 +1307,9 @@ func dispatch() throws {
         if args.flag("out") == nil {
             let keep = Int(args.flag("keep") ?? "\(BackupRetention.local)") ?? BackupRetention.local
             let cloudKeep = Int(args.flag("cloud-keep") ?? "\(BackupRetention.cloud)") ?? BackupRetention.cloud
-            if args.bool("cloud") {
+            if args.bool("cloud") && !Settings.isOn(vault, Settings.cloudKey) {
+                note("云开关是关的（keyland config cloud on 才往 iCloud 放），这份只留了本地")
+            } else if args.bool("cloud") {
                 if let cloud = try store.copyToCloud(written, keep: cloudKeep) {
                     lines.append("也放进 iCloud Drive 了:\(cloud.path)(云端留 \(cloudKeep) 份)")
                 } else {
@@ -1435,13 +1449,16 @@ func dispatch() throws {
                 pushed = try Sync.push(vault: vault, store: store, key: key,
                                        kdf: useKEK ? .kekHKDF : .pbkdf2SHA512,
                                        rounds: rounds, salt: salt,
-                                       keepLocal: keep, keepCloud: cloudKeep)
+                                       keepLocal: keep, keepCloud: cloudKeep,
+                                       toCloud: Settings.isOn(vault, Settings.cloudKey))
             } catch let e as KeylandError { fail(e.message) }
             out("push：\(pushed.items) 条 → \(pushed.local.path)（本地留 \(keep) 份）")
             if let cloud = pushed.cloud {
                 out("  云端：\(cloud.path)（云端留 \(cloudKeep) 份）")
             } else {
-                note("这台机器没有 iCloud Drive 容器，只推了本地那份 —— 另一台机器要用 --file 拿")
+                note(Settings.isOn(vault, Settings.cloudKey)
+                    ? "这台机器没有 iCloud Drive 容器，只推了本地那份 —— 另一台机器要用 --file 拿"
+                    : "云开关是关的（keyland config cloud on 打开），只推了本地那份")
             }
             if let p = shown { out("口令（只打这一次；另一台机器 pull 就靠它）：\(p)") }
             // 口令托管和 backup 同一套规矩：--no-keychain 关掉，跨机器要 --icloud-sync 交给 iCloud 钥匙串
@@ -1786,6 +1803,78 @@ func dispatch() throws {
             fail("plugin 子命令不认识：\(sub)（ls / check / steps / health / call）")
         }
 
+    case "config":
+        // 两个开关都存在库的 meta 里（Settings.swift）：缺省开，老库不用迁移。
+        let vault = openVault()
+        let key = args.positional.first
+        let value = args.positional.count > 1 ? args.positional[1] : nil
+        switch (key, value) {
+        case (nil, nil):
+            out("menu-bar  \(Settings.describe(vault, Settings.menuBarKey))   .app 起来时要不要菜单栏图标")
+            out("cloud     \(Settings.describe(vault, Settings.cloudKey))   允不允许往 iCloud 放东西")
+            out("改：keyland config menu-bar on|off ／ keyland config cloud on|off")
+        case (let k?, let v?):
+            let metaKey: String
+            switch k {
+            case "menu-bar": metaKey = Settings.menuBarKey
+            case "cloud": metaKey = Settings.cloudKey
+            default: fail("不认识的开关：\(k)（menu-bar / cloud）")
+            }
+            guard v == "on" || v == "off" else { fail("值只认 on / off：\(v)") }
+            try Settings.set(vault, metaKey, on: v == "on")
+            out("\(k) = \(v)")
+            if metaKey == Settings.menuBarKey {
+                out(v == "off" ? "  下次起 .app 就不显示菜单栏了（keyland config menu-bar on 开回来）"
+                              : "  下次起 .app 就有菜单栏了")
+            } else {
+                out(v == "off" ? "  从现在起不碰 iCloud（sync push / backup --cloud / export --icloud 都只落本地）"
+                              : "  从现在起允许往 iCloud 放（sync push 会拷去 iCloud Drive 的 keyland/）")
+            }
+        default:
+            fail("用法：keyland config（看）／ keyland config menu-bar on|off ／ keyland config cloud on|off")
+        }
+
+    case "update":
+        // 现查一次 GitHub 的 releases（只读公开列表，不带任何本机信息）。
+        // 定期 job（update-check）每天也查；这条是"我现在就想知道"的入口。
+        let sub = args.positional.first ?? "check"
+        guard sub == "check" else { fail("update 只认 check") }
+        guard let current = Semver(AgentRouter.version) else { fail("现在的版本号认不出：\(AgentRouter.version)") }
+        let result: (upToDate: Bool, latest: UpdateInfo)
+        do { result = try UpdateCheck.check(current: current) }
+        catch let e as KeylandError { fail(e.message) }
+        if result.upToDate {
+            out("已是最新（\(current)）")
+        } else {
+            out("有新版 \(result.latest.tag)（你现在 \(current)）")
+            out("  \(result.latest.url)")
+            out("  下载 app.zip 与 SHA256SUMS，装法在发版说明里")
+        }
+
+    case "link":
+        // 一个 .app 就够了：CLI 就是 app 里那份二进制，软链到 PATH 上方便敲。
+        let dest = ((args.positional.first ?? "~/.local/bin/keyland") as NSString).expandingTildeInPath
+        let me = URL(fileURLWithPath: CommandLine.arguments[0]).resolvingSymlinksInPath().path
+        let fm = FileManager.default
+        let exists = fm.fileExists(atPath: dest) || (try? fm.destinationOfSymbolicLink(atPath: dest)) != nil
+        if exists {
+            let existing = (dest as NSString).resolvingSymlinksInPath
+            if existing == me {
+                out("\(dest) 已经指着我了")
+            } else if args.bool("force") {
+                try fm.removeItem(atPath: dest)
+                try fm.createSymbolicLink(atPath: dest, withDestinationPath: me)
+                out("软链好了：\(dest) → \(me)（覆盖了原来指向 \(existing) 的那个）")
+            } else {
+                fail("\(dest) 已经存在且不是我（指向 \(existing)）。要覆盖加 --force，或者给个别的位置：keyland link ~/bin/kl")
+            }
+        } else {
+            try? fm.createDirectory(at: URL(fileURLWithPath: dest).deletingLastPathComponent(),
+                                    withIntermediateDirectories: true)
+            try fm.createSymbolicLink(atPath: dest, withDestinationPath: me)
+            out("软链好了：\(dest) → \(me)")
+        }
+
     case "ui":
         let sub = args.positional.first ?? "dump"
         if sub == "notify" {
@@ -1798,6 +1887,18 @@ func dispatch() throws {
             guard let rt = startRuntime(portFlag: args.flag("port")) else {
                 fail("这个数据目录已经有 agent 在跑了（\(paths.lockURL.path) 被锁着）。"
                      + "菜单栏要独占它：先 keyland agent uninstall，或者只跑菜单栏、别再跑 headless serve")
+            }
+            if !Settings.isOn(rt.vault, Settings.menuBarKey) {
+                // 菜单栏关着（keyland config menu-bar on 开回来）：当 serve 跑，不留图标。
+                // 一个 .app 两种用法都由它承担：要看图标就开着，当常驻 agent 就关着。
+                note("菜单栏是关的（keyland config menu-bar on 打开），这会只跑 agent：\(AgentService.loopbackURL(port: rt.service.boundPort))")
+                let tick = tickSeconds(args.flag("tick"))
+                try rt.service.onWork { try rt.jobs.prepare() }
+                attachJobTick(rt.jobs, service: rt.service, interval: tick, logPath: logPath)
+                rt.service.handleSignals()
+                rt.service.run()
+                detachJobTick()
+                return
             }
             let ttl = Int(args.flag("copy-ttl") ?? "15") ?? -1
             guard ttl >= 0 else { fail("--copy-ttl 要的是秒数（0 = 不清剪贴板）") }

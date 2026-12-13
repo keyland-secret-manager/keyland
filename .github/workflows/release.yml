@@ -49,14 +49,12 @@ jobs:
           set -Eeuo pipefail
           bin="$(swift build -c release --show-bin-path)/keyland"
           "$bin" version                       # 版本、依赖、架构都打出来看一眼
-          mkdir -p out stage
-          # 裸 CLI：只带一个二进制，装哪儿自己决定
-          install -m 0755 "$bin" stage/keyland
-          tar -C stage -czf "out/keyland-${VERSION}-macos-${ARCH}.tar.gz" keyland
+          mkdir -p out
+          # 一个 .app 就够了：CLI 就是 app 里那份二进制（`keyland link` 软链到 PATH），不再另出 tar.gz
           # .app：必须用 ditto 压缩，普通 zip 会丢掉签名要的扩展属性与 _CodeSignature 的顺序
           ditto -c -k --keepParent dist/Keyland.app "out/Keyland-${VERSION}.app.zip"
           # 明确列文件名：`*` 会把正在写的 SHA256SUMS 自己也算进去（重跑时是个空哈希）
-          (cd out && shasum -a 256 -b Keyland-*.app.zip keyland-*.tar.gz > SHA256SUMS)
+          (cd out && shasum -a 256 -b Keyland-*.app.zip > SHA256SUMS)
           cat out/SHA256SUMS
 
       - name: 写发版说明
@@ -67,25 +65,22 @@ jobs:
             echo
             echo "## 装"
             echo
-            echo "命令行（放进 \`~/.local/bin\`，或你喜欢的任何 PATH 目录）："
-            echo
-            echo '```sh'
-            echo "tar -xzf keyland-${VERSION}-macos-${ARCH}.tar.gz"
-            echo "mkdir -p ~/.local/bin && install -m 0755 keyland ~/.local/bin/keyland"
-            echo "keyland init && keyland --version"
-            echo '```'
-            echo
-            echo "带界面那份（菜单栏 + 系统通知，需要 bundle id，所以必须是 \`.app\`）："
+            echo "一个 \`.app\` 就够了 —— CLI 就是 app 里那份二进制："
             echo
             echo '```sh'
             echo "ditto -x -k Keyland-${VERSION}.app.zip ~/Applications   # 没有就先 mkdir -p"
             echo "# 见下面「签名」一节，先解掉隔离属性再打开"
-            echo '~/Applications/Keyland.app/Contents/MacOS/keyland agent install'
+            echo "~/Applications/Keyland.app/Contents/MacOS/keyland link    # 软链到 ~/.local/bin/keyland"
+            echo "~/Applications/Keyland.app/Contents/MacOS/keyland init"
             echo '```'
+            echo
+            echo "要菜单栏图标就 \`open ~/Applications/Keyland.app\`；\`keyland config menu-bar off\` 关掉它"
+            echo "（关了就只跑 agent，常驻开机自启用 \`keyland agent install\`）。"
+            echo "\`keyland config cloud off\` 一关，sync / backup --cloud / export --icloud 都只落本地。"
             echo
             echo "## 签名（这版还没有）"
             echo
-            echo "两个产物都是 **ad-hoc 签名**，没走 Developer ID、没公证：这是 Apple 开发者身份没到位之前的权宜。"
+            echo "产物是 **ad-hoc 签名**，没走 Developer ID、没公证：这是 Apple 开发者身份没到位之前的权宜。"
             echo "后果写清楚："
             echo
             echo "- 下载下来的 \`.app\` 带 \`com.apple.quarantine\`，Gatekeeper 会拦。先 \`xattr -dr com.apple.quarantine ~/Applications/Keyland.app\` 再打开；"

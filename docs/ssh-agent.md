@@ -74,6 +74,7 @@ $ ssh-add -l
 | 给服务器 / GitHub 授权这把钥匙 | `keyland install ssh --name X --target user@host`，或 `keyland export ssh --name X --icloud` 把公钥放 iCloud Drive | 公钥是公开材料，随便发 |
 | 自己另一台机器上要用同一把私钥 | `keyland sync push` → 另一台 `keyland sync pull` | 加密容器（`.klb`），口令可以托管进 iCloud 钥匙串 |
 | 装进别的应用（1Password / Secretive 那类） | 菜单栏那一行 **⌥-点「分享…」**，或 `export ssh --dest` 导出文件自己送 | 私钥要两步确认，且**只分享导出的文件**（明文贴进分享面板 = 贴进对方应用的剪贴板历史） |
+| 装进 iPhone 上的 SSH 应用（moshi / Shellfish 那类） | 菜单栏点一行**复制到剪贴板**（通用剪贴板跨设备）→ 目标应用里粘贴；或 ⌥-「分享…」→ AirDrop 文件 | 交互就到"列表 + 复制"为止，不做更多（iOS 侧要轻客户端的话也按这个来） |
 
 **Apple 自家的 iCloud 钥匙串 SSH 通道，第三方进不去**（实测 + 文档核实过，2026-12）：
 

@@ -14,11 +14,15 @@ public enum JobKind: String, Sendable, CaseIterable {
     /// 备份保留数清理（DESIGN §8：本地 14 份、iCloud 7 份）。一周一次足够，
     /// 一天一次纯属白跑：本地那 14 份的量本来就删不出几份。
     case backupPrune = "backup-prune"
+    /// 每天问一次 GitHub 有没有新版（只读公开 releases，10 秒超时）。失败不打扰人 ——
+    /// 断网时每 24 小时弹一次"查不到更新"是骚扰，原因留在 last_error 与日志里。
+    case updateCheck = "update-check"
 
     public var every: Int {
         switch self {
         case .expiryScan: return 6 * 3600
         case .backupPrune: return 7 * 24 * 3600
+        case .updateCheck: return 24 * 3600
         }
     }
 
@@ -27,6 +31,7 @@ public enum JobKind: String, Sendable, CaseIterable {
         switch self {
         case .expiryScan: return "到期扫描"
         case .backupPrune: return "备份清理"
+        case .updateCheck: return "更新检查"
         }
     }
 }
@@ -316,6 +321,26 @@ public final class JobRunner {
                 healthNote = "；插件健康 \(findings.count) 项（非 ok \(bad) 项，新提醒 \(notified) 条）"
             }
             return "\(kind.label)：\(watch.count) 条要留意，这次新提醒 \(sent) 条\(healthNote)"
+        case .updateCheck:
+            // 只读公开 releases；挑哪一版的规矩在 UpdateCheck.latest（稳定版不追 prerelease）
+            guard let current = Semver(AgentRouter.version) else {
+                return "\(kind.label)：现在的版本号认不出（\(AgentRouter.version)）"
+            }
+            let result = try UpdateCheck.check(current: current)
+            try vault.setMeta("update:latest-tag", result.latest.tag)
+            try vault.setMeta("update:latest-url", result.latest.url)
+            try vault.setMeta("update:checked-at", String(now))
+            guard !result.upToDate else {
+                return "\(kind.label)：已是最新（\(current)）"
+            }
+            let n = NotificationRequest(id: "notify:update:\(result.latest.tag)",
+                                        title: "keyland：有新版 \(result.latest.tag)",
+                                        body: "你现在 \(current) —— \(result.latest.url)")
+            if try vault.metaValue(n.id) == nil {
+                notifier.deliver([n])
+                try vault.setMeta(n.id, String(now))
+            }
+            return "\(kind.label)：有新版 \(result.latest.tag)（现在 \(current)）"
         case .backupPrune:
             let gone = try prune(BackupRetention.local, BackupRetention.cloud)
             return "\(kind.label)：删掉 \(gone.count) 份最旧的（本地留 \(BackupRetention.local)、"

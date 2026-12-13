@@ -16,7 +16,7 @@
 |---|---|
 | `keyland init` | 建目录(0700)与库、铸 KEK 存钥匙串、铸 HTTP bearer、建 `default` 项目。幂等:再跑一次不会覆盖已有 KEK |
 | `keyland status` | 数据目录、KEK 来源、install id、条目数(按 kind/环境)、agent 是否在跑、`ssh.sock` 在不在听、能签的身份表 |
-| `keyland version` | `keyland 0.2.0-beta.1 (schema 1)`,`schema` 是 SQLite 的 `user_version` |
+| `keyland version` | `keyland 0.2.0-beta.2 (schema 1)`,`schema` 是 SQLite 的 `user_version` |
 
 ## 项目
 
@@ -320,6 +320,22 @@ $ keyland jobs run
 ```
 
 **真通知要跑打包好的 `Keyland.app`**：`UNUserNotificationCenter` 硬要 bundle identifier，从终端裸跑的 `ui run` / `serve` 拿不到授权。这不是静默 no-op —— `ui run` 在菜单里明写一行"通知不可用"，`jobs run` 与 launchd 下的 agent 则把该发的打印出来（`keyland agent status` 指的那份 `agent.log` 里能看见）。
+
+## 开关与更新
+
+两个开关都存在库的 meta 里（跟着 `KEYLAND_HOME` 走，缺省都是开）：
+
+```
+keyland config                     看
+keyland config menu-bar on|off     .app 起来时要不要菜单栏图标（关了就只跑 agent）
+keyland config cloud on|off        允不允许往 iCloud 放（sync push / backup --cloud / export --icloud）
+keyland update check               问 GitHub 有没有新版（只读公开 releases）
+keyland link [PATH] [--force]      把自己软链到 PATH（默认 ~/.local/bin/keyland）
+```
+
+- `update check` 打 `api.github.com` 的公开 releases（不带本机信息，10 秒超时）；`update-check` 定期 job 每天也查一次，**有新版才发通知**（同版不刷屏，断网不打扰）。菜单栏有多新版时多一行，点了开发布页。比较规矩（含 prerelease 谁追谁）在 `UpdateCheck.swift`：稳定版用户不追 beta。
+- `menu-bar off` 之后 `.app` 起来只跑 agent（HTTP/UDS/ssh 面照常）—— 一个 app，要图标、要常驻都行。菜单里也有"停用菜单栏"一行。
+- `cloud off` 一关，`sync push` / `backup --cloud` 只落本地、`export ssh --icloud` 直接拒 —— 完全不碰 iCloud。
 
 ## 插件
 

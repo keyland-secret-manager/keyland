@@ -293,6 +293,9 @@ final class MenuBarController: NSObject, NSMenuDelegate, NSSearchFieldDelegate, 
 
         menu.addItem(item("复制 API token", #selector(copyBearer(_:))))
         menu.addItem(item("打开数据目录", #selector(openDataDir(_:))))
+        // 有新版就多一行（点了开发布页）；「停用菜单栏」是这个菜单里唯一管自己的开关
+        if let up = updateRow() { menu.addItem(.separator()); menu.addItem(up) }
+        menu.addItem(item("停用菜单栏（下次起生效）", #selector(disableMenuBar(_:))))
         menu.addItem(.separator())
         menu.addItem(item("退出", #selector(quit(_:))))
     }
@@ -502,6 +505,49 @@ final class MenuBarController: NSObject, NSMenuDelegate, NSSearchFieldDelegate, 
         let picker = NSSharingServicePicker(items: items)
         picker.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         sharePicker = picker
+    }
+
+    // MARK: - 更新提示与菜单栏开关
+
+    /// 有新版就多一行。版本比较和更新检查同一套（Semver）—— 两处规则不一样是最难查的不一致。
+    private func updateRow() -> NSMenuItem? {
+        let found: (tag: String, url: String)? = service.onWork {
+            guard let tag = try? vault.metaValue("update:latest-tag"),
+                  let url = try? vault.metaValue("update:latest-url"),
+                  let latest = Semver(tag),
+                  let cur = Semver(AgentRouter.version), latest > cur
+            else { return nil }
+            return (tag, url)
+        }
+        guard let found else { return nil }
+        let it = item("有新版 \(found.tag)（现在是 \(AgentRouter.version)）", #selector(openUpdatePage(_:)))
+        it.representedObject = found.url
+        return it
+    }
+
+    @objc private func openUpdatePage(_ sender: NSMenuItem) {
+        guard let s = sender.representedObject as? String, let url = URL(string: s) else { return }
+        NSWorkspace.shared.open(url)
+    }
+
+    @objc private func disableMenuBar(_ sender: NSMenuItem) {
+        statusItem?.menu?.cancelTracking()
+        let done: Result<Void, Error> = service.onWork {
+            do {
+                try Settings.set(vault, Settings.menuBarKey, on: false)
+                return .success(())
+            } catch { return .failure(error) }
+        }
+        switch done {
+        case .failure(let e): complain("没能存下设置：\(e)")
+        case .success:
+            let alert = NSAlert()
+            alert.messageText = "菜单栏已停用"
+            alert.informativeText = "下次起 Keyland.app 只跑 agent、不显示图标（常驻开机自启用 keyland agent install）。"
+                + "要开回来：keyland config menu-bar on"
+            alert.addButton(withTitle: "好")
+            alert.runModal()
+        }
     }
 
     /// NSPasteboard 没有"到点自动清"这件事，只能自己定时。判 `changeCount` 是必须的：

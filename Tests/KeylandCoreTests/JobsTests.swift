@@ -41,12 +41,17 @@ final class JobsTests: XCTestCase {
         dirs = []
     }
 
+    /// update-check 会真去问 GitHub —— 单测里不跑它（网络不是被测物；那条路在 CLI 端到端里验）。
+    private func withoutNetworkJobs(_ vault: Vault) throws {
+        try vault.db.run("DELETE FROM job WHERE kind = 'update-check'")
+    }
+
     // MARK: - 排期
 
     func testEnsureJobsIsIdempotentAndKeepsSchedule() throws {
         let vault = try makeVault()
-        XCTAssertEqual(try vault.ensureJobs(now: now), 2, "两类 job 各插一行")
-        XCTAssertEqual(Set(try vault.allJobs().map(\.kindRaw)), Set(["expiry-scan", "backup-prune"]))
+        XCTAssertEqual(try vault.ensureJobs(now: now), JobKind.allCases.count, "每个种类各插一行")
+        XCTAssertEqual(Set(try vault.allJobs().map(\.kindRaw)), Set(JobKind.allCases.map(\.rawValue)))
         let first = try vault.allJobs().map(\.runAt)
 
         // 三天后再启动：不能把排期拨回当下，否则"定期"就成了"每次启动都跑一遍"
@@ -57,6 +62,7 @@ final class JobsTests: XCTestCase {
     func testTickRunsEachDueJobOnceAndReschedules() throws {
         let vault = try makeVault()
         try vault.ensureJobs(now: now)
+        try withoutNetworkJobs(vault)   // 这条要 tick，别把 GitHub 拉进来
         let sink = CollectedNotifier()
         let pruned = [URL(fileURLWithPath: "/tmp/a.klb"), URL(fileURLWithPath: "/tmp/b.klb")]
         var asked: [(Int, Int)] = []
@@ -88,14 +94,17 @@ final class JobsTests: XCTestCase {
         // running 谁跑（§2）。所以两轮 claim 拿到的是两行，第三轮什么都拿不到。
         let vault = try makeVault()
         try vault.ensureJobs(now: now)
-        let first = try vault.claimJob(now: now)
-        let second = try vault.claimJob(now: now)
-        XCTAssertNotNil(first)
-        XCTAssertNotNil(second)
-        XCTAssertNotEqual(first?.id, second?.id, "两次抢的得是两行，同一行不能被抢两次")
-        XCTAssertEqual(Set([first?.kindRaw, second?.kindRaw]), Set(["expiry-scan", "backup-prune"]))
-        XCTAssertNil(try vault.claimJob(now: now), "两行都在 running 了，不该有第三次")
-        try vault.finishJob(id: first!.id, nextRunAt: now + 60, error: nil)
+        // 每个种类一行、一行只能被抢一次（谁改 running 谁跑）。种类会加（现在三个），
+        // 断言按 JobKind.allCases 走 —— 钉死"两类"是给自己埋雷。
+        var seen = Set<Int>()
+        var claimed: [Job] = []
+        while let j = try vault.claimJob(now: now) {
+            XCTAssertFalse(seen.contains(j.id), "同一行不能被抢两次")
+            seen.insert(j.id)
+            claimed.append(j)
+        }
+        XCTAssertEqual(claimed.count, JobKind.allCases.count, "都 running 了，不该再有下一次")
+        try vault.finishJob(id: claimed[0].id, nextRunAt: now + 60, error: nil)
         XCTAssertNil(try vault.claimJob(now: now), "没到点的行不能被抢")
         XCTAssertNotNil(try vault.claimJob(now: now + 60))
     }

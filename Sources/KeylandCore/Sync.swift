@@ -32,12 +32,12 @@ public enum Sync {
     public static func push(vault: Vault, store: BackupStore,
                             key: Data, kdf: BackupKDF, rounds: UInt32, salt: Data?,
                             keepLocal: Int = BackupRetention.local,
-                            keepCloud: Int = BackupRetention.cloud) throws
+                            keepCloud: Int = BackupRetention.cloud, toCloud: Bool = true) throws
         -> (local: URL, cloud: URL?, items: Int) {
         let manifest = try Backup.snapshot(of: vault)
         let bytes = try Backup.seal(manifest, key: key, kdf: kdf, rounds: rounds, salt: salt)
         let local = try store.write(bytes, prefix: "keyland")
-        let cloud = try store.copyToCloud(local, keep: keepCloud)
+        let cloud = toCloud ? try store.copyToCloud(local, keep: keepCloud) : nil
         _ = try store.prune(keepLocal: keepLocal, keepCloud: keepCloud)
         try vault.setMeta("sync:last-push", String(Util.now()))
         return (local, cloud, manifest.items.count)

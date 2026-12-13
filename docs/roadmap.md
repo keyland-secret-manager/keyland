@@ -28,7 +28,7 @@
 
 ## 然后:M5 —— token 特性
 
-生成器与轮换已经在 M5-1 落地：本地能造的四类（`hex32`/`github-webhook`/`base64url32`/`base62-40`）；GitHub PAT 两种、AWS、Stripe、JWT 只做形状校验与提示 —— 那几种本地拼出来的形状对但没人认,悄悄生成比不做好。**插件钩子（M5-2）也落地了**（[plugins.md](plugins.md)）：`install` / `health` 两个钩子、没装插件时默认步骤说去哪儿 + 要人贴、`keyland set` 收下半场、健康检查搭到期扫描的车走通知、明文只在 `--with-value` 时递出去。**多设备同步（M5-3）也落地了**（`keyland sync push/pull/status`）：以备份为单位、冲突本地赢、push 手动跑，模型见 [backup.md](backup.md)。剩下的：
+生成器与轮换已经在 M5-1 落地：本地能造的四类（`hex32`/`github-webhook`/`base64url32`/`base62-40`）；GitHub PAT 两种、AWS、Stripe、JWT 只做形状校验与提示 —— 那几种本地拼出来的形状对但没人认,悄悄生成比不做好。**插件钩子（M5-2）也落地了**（[plugins.md](plugins.md)）：`install` / `health` 两个钩子、没装插件时默认步骤说去哪儿 + 要人贴、`keyland set` 收下半场、健康检查搭到期扫描的车走通知、明文只在 `--with-value` 时递出去。**多设备同步（M5-3）也落地了**（`keyland sync push/pull/status`）：以备份为单位、冲突本地赢、push 手动跑，模型见 [backup.md](backup.md)。**更新监测（M5-4）也落地了**（`keyland update check` + 每天一次的 `update-check` job，有新版走通知与菜单行）。剩下的：
 
 - 明文值在 UI 里的复制/遮罩策略。
 
@@ -46,3 +46,4 @@
 | 明文缓冲的强保证 | 现在清零是尽力;要做强保证得换自定义缓冲区 |
 | Secure Enclave / 硬件绑定 KEK | 换机就解不开是现在的代价,值不值得换要看备份做完之后的体验 |
 | 沙盒 + entitlements、Developer ID + 公证、brew formula | 发布三件套,需要先有签名身份 |
+| iOS 轻客户端（列表 + 复制到剪贴板 → moshi/Shellfish 那类应用导入） | 在考虑（2026-12-13 定调）：交互锁死在"列表 + 复制"，不做重机制 |
