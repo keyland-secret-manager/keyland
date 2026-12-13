@@ -30,6 +30,9 @@ final class MenuBarController: NSObject, NSMenuDelegate, NSSearchFieldDelegate, 
     private let copyTTL: Int
 
     private var statusItem: NSStatusItem?
+    /// 状态格那张图是哪一档来的（bundle 里的 template / SF Symbol / 一个字符）。
+    /// 菜单栏图标在刘海机型上会被挤进溢出区，截图拍不到 —— 这行是唯一能验它画的是什么的地方。
+    private var statusIconSource = "还没装"
     private let search = MenuSearchField()
     private var query: String?
     private var lastPort: UInt16 = 0
@@ -69,10 +72,21 @@ final class MenuBarController: NSObject, NSMenuDelegate, NSSearchFieldDelegate, 
         app.setActivationPolicy(.accessory)
 
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        if let img = NSImage(systemSymbolName: "key.horizontal.fill", accessibilityDescription: "keyland") {
+        // 菜单栏那格用设计稿里单色的那份（icons/icon-simple.svg → Resources/MenuBarIcon.png，打包时画）：
+        // template 图只有 alpha 说了算，深浅色系统自己染。裸二进制没有 bundle Resources，退回 SF Symbol，
+        // 再退到一个字符 —— 三档都不能让菜单栏那一格空着。
+        if let url = Bundle.main.url(forResource: "MenuBarIcon", withExtension: "png"),
+           let img = NSImage(contentsOf: url) {
+            img.isTemplate = true
+            img.size = NSSize(width: 18, height: 18)
             item.button?.image = img
+            statusIconSource = "MenuBarIcon.png（template，18pt）"
+        } else if let img = NSImage(systemSymbolName: "key.horizontal.fill", accessibilityDescription: "keyland") {
+            item.button?.image = img
+            statusIconSource = "SF Symbol key.horizontal.fill（没有 bundle Resources：裸二进制里正常）"
         } else {
             item.button?.title = "⚿"   // 老系统上没这个 symbol 时的兜底
+            statusIconSource = "⚿ 字符"
         }
         let menu = NSMenu()
         menu.autoenablesItems = false
@@ -123,7 +137,7 @@ final class MenuBarController: NSObject, NSMenuDelegate, NSSearchFieldDelegate, 
     /// 标题、禁不禁用、有没有图标、副标题什么颜色。`ui smoke --print-menu` 用它。
     func menuDump() -> String {
         guard let menu = statusItem?.menu else { return "(还没有菜单)" }
-        var lines: [String] = []
+        var lines: [String] = ["状态格 图标：\(statusIconSource)"]
         for it in menu.items {
             if it.isSeparatorItem { lines.append("  --"); continue }
             var marks: [String] = []

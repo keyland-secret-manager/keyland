@@ -6,7 +6,7 @@ hero:
   text: 它自己就是自己的服务端
   tagline: 值加密存在本机 SQLite，主密钥（KEK）进登录钥匙串，并且直接充当 OpenSSH 的 agent —— SSH_AUTH_SOCK 指过来，签名走 socket，私钥永远不落盘。顺带实现了 Infisical 的只读 wire 接口。
   image:
-    src: /keyland.svg
+    src: /icon-full.svg
     alt: keyland
   actions:
     - theme: brand

@@ -42,11 +42,11 @@ export default defineConfig({
   sitemap: { hostname: 'https://mizuka-wu.github.io' },
   head: [
     // head 里的路径 VitePress 不补 base,自己拼
-    ['link', { rel: 'icon', type: 'image/svg+xml', href: `${base}keyland.svg` }],
+    ['link', { rel: 'icon', type: 'image/svg+xml', href: `${base}icon-full.svg` }],
     ['meta', { name: 'color-scheme', content: 'light dark' }],
   ],
   themeConfig: {
-    logo: '/keyland.svg',
+    logo: '/icon-full.svg',
     nav: [
       { text: '首页', link: '/' },
       ...pages.map(([slug, text]) => ({ text, link: `/${slug}` })),

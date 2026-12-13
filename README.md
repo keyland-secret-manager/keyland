@@ -1,3 +1,5 @@
+<p align="center"><img src="icons/icon-full.svg" alt="keyland 图标" width="96"></p>
+
 # keyland
 
 macOS 原生的 SSH 私钥 / token 保管器。它自己就是自己的服务端:值加密存在本机 SQLite,主密钥(KEK)进登录钥匙串,并且**直接充当 OpenSSH 的 agent**——`SSH_AUTH_SOCK` 指过来,签名走 socket,私钥永远不落盘。顺带把 Infisical 的只读 wire 接口实现了,所以官方 `infisical` CLI 加个 `--domain` 就能读本机库。
@@ -87,10 +89,12 @@ CI（`.github/workflows/ci.yml`）在 `macos-latest` 上做四件事：`swift bu
 ## 仓库结构
 
 ```
-Sources/keyland/        CLI 入口(单文件分发);菜单栏模式将来落在这
+Sources/keyland/        CLI 入口(单文件分发)+ 菜单栏(MenuBar.swift)
 Sources/KeylandCore/    库/加密/HTTP/UDS/agent 协议/备份/备份保留/恢复口令托管/LaunchAgent
 Sources/CSQLite/        系统 SQLite 的 modulemap(不是第三方代码)
 Tests/KeylandCoreTests/ 126 例
+icons/                  图标设计稿:icon-full(AppIcon 与文档站)、icon-simple(菜单栏那份单色的)
+Scripts/                build-app.sh 打包 + render-icon.swift(SVG→PNG,AppKit 自带解码)
 docs/                   用户文档 + DESIGN(as-built)
 .vitepress/ + package.json  文档站(VitePress,源就是 docs/;依赖与产物都不入库)
 ```

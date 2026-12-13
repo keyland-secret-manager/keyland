@@ -1333,26 +1333,35 @@ func dispatch() throws {
             let printMenu = args.bool("print-menu")
             controller.start {
                 if let q { controller.setQuery(q) }
-                if printMenu {
-                    // 先等通知状态问回来再打，否则 dump 里那一行有没有全看运气
-                    controller.refreshNotifyStatus { out("菜单（未弹开）：\n" + controller.menuDump()) }
-                }
                 if let click {
                     out("点 \(click)：" + (controller.clickRow(named: click) ? "已触发" : "菜单里没有这一行"))
                 }
-                if open {
-                    // 菜单一弹开 AppKit 就进模态事件跟踪，`asyncAfter` 不跑，所以后头这几步都
-                    // 得挂 common 模式的 timer；`openMenu()` 自己会卡在模态里，直到那个
-                    // terminate 的 timer 把它收场。hold 的秒数就是留给外面 screencapture 的窗口。
-                    let hold = max(stay, 2)
-                    controller.delay(0.5) { out("搜索框拿到键盘：\(controller.searchIsFocused())") }
-                    controller.delay(Double(hold)) { controller.terminate() }
-                    controller.openMenu()
-                } else if ttl > 0 {
-                    // 进程点完就退的话，剪贴板那个定时清理根本没机会跑 —— 活着等它落刀
-                    controller.delay(Double(ttl) + 1) { controller.terminate() }
+                // 退出路径收进 finish：dump 要等通知状态问回来才打，问回来之前就 terminate
+                // 那次回话就丢了 —— `--print-menu --copy-ttl 0` 必丢，dump 整个不见（实测）
+                let finish: () -> Void = {
+                    if open {
+                        // 菜单一弹开 AppKit 就进模态事件跟踪，`asyncAfter` 不跑，所以后头这几步都
+                        // 得挂 common 模式的 timer；`openMenu()` 自己会卡在模态里，直到那个
+                        // terminate 的 timer 把它收场。hold 的秒数就是留给外面 screencapture 的窗口。
+                        let hold = max(stay, 2)
+                        controller.delay(0.5) { out("搜索框拿到键盘：\(controller.searchIsFocused())") }
+                        controller.delay(Double(hold)) { controller.terminate() }
+                        controller.openMenu()
+                    } else if ttl > 0 {
+                        // 进程点完就退的话，剪贴板那个定时清理根本没机会跑 —— 活着等它落刀
+                        controller.delay(Double(ttl) + 1) { controller.terminate() }
+                    } else {
+                        controller.terminate()
+                    }
+                }
+                if printMenu {
+                    // 先等通知状态问回来再打，否则 dump 里那一行有没有全看运气
+                    controller.refreshNotifyStatus {
+                        out("菜单（未弹开）：\n" + controller.menuDump())
+                        finish()
+                    }
                 } else {
-                    controller.terminate()
+                    finish()
                 }
             }
             out("smoke 停了")

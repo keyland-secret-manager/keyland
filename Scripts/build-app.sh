@@ -67,10 +67,19 @@ cat > "$app/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 
-# 图标现画（线稿 logo 放大会糊成一条细线，所以 AppIcon 是另一套画法，见 Scripts/make-icon.swift）
-swift "$root/Scripts/make-icon.swift" "$out_dir/keyland.iconset" >/dev/null
-iconutil -c icns "$out_dir/keyland.iconset" -o "$app/Contents/Resources/AppIcon.icns"
-rm -rf "$out_dir/keyland.iconset"
+# 图标来自设计稿 icons/（full = AppIcon，simple = 菜单栏那份单色的）。
+# render-icon.swift 用 AppKit 自带的 SVG 解码画 PNG，不引第三方。
+render="$root/Scripts/render-icon.swift"
+iconset="$out_dir/keyland.iconset"
+rm -rf "$iconset"; mkdir -p "$iconset"
+for s in 16 32 128 256 512; do
+    swift "$render" "$root/icons/icon-full.svg" "$iconset/icon_${s}x${s}.png" "$s" >/dev/null
+    swift "$render" "$root/icons/icon-full.svg" "$iconset/icon_${s}x${s}@2x.png" "$((s * 2))" >/dev/null
+done
+iconutil -c icns "$iconset" -o "$app/Contents/Resources/AppIcon.icns"
+rm -rf "$iconset"
+# 菜单栏那份是 template 图：只有 alpha 说了算，深浅色系统自己染。18pt = 36px @2x
+swift "$render" "$root/icons/icon-simple.svg" "$app/Contents/Resources/MenuBarIcon.png" 36 --color "#000000" >/dev/null
 
 codesign --force --sign "$identity" --timestamp=none "$app" >/dev/null 2>&1 ||
     codesign --force --sign "$identity" "$app"
