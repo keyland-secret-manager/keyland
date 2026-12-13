@@ -115,6 +115,9 @@ jobs:
             gh release upload "$TAG" out/* --clobber
             gh release edit "$TAG" --notes-file notes.md
           else
-            gh release create "$TAG" --title "keyland ${VERSION}" --notes-file notes.md out/*
+            # tag 里带 -（beta/alpha/rc）就标 prerelease，别混进 Latest
+            extra=""
+            case "$TAG" in *-*) extra="--prerelease" ;; esac
+            gh release create "$TAG" $extra --title "keyland ${VERSION}" --notes-file notes.md out/*
           fi
           gh release view "$TAG" --json name,assets --jq '.name as $n | {name: $n, assets: [.assets[].name]}'

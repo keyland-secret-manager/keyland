@@ -8,11 +8,11 @@
 
 ```zsh
 # 命令行那份：里面就一个二进制
-tar -xzf keyland-0.1.0-macos-arm64.tar.gz
+tar -xzf keyland-0.2.0-beta.1-macos-arm64.tar.gz
 mkdir -p ~/.local/bin && install -m 0755 keyland ~/.local/bin/keyland
 
 # 带界面那份（菜单栏 + 系统通知）：必须用 ditto 解，unzip 会破坏签名
-mkdir -p ~/Applications && ditto -x -k Keyland-0.1.0.app.zip ~/Applications
+mkdir -p ~/Applications && ditto -x -k Keyland-0.2.0-beta.1.app.zip ~/Applications
 xattr -dr com.apple.quarantine ~/Applications/Keyland.app   # ad-hoc 签名、没公证，不解 Gatekeeper 拦
 ```
 
@@ -22,7 +22,7 @@ xattr -dr com.apple.quarantine ~/Applications/Keyland.app   # ad-hoc 签名、�
 git clone https://github.com/mizuka-wu/keyland && cd keyland
 swift build -c release
 mkdir -p ~/bin && cp .build/release/keyland ~/bin/keyland   # 或 /opt/homebrew/bin
-keyland version                                             # keyland 0.1.0 (schema 1)
+keyland version                                             # keyland 0.2.0-beta.1 (schema 1)
 ```
 
 没有 brew formula。要求 macOS 14+。没做 Developer ID 签名与公证,所以从源码编出来的二进制是未签名的:**每次重新编译,钥匙串都会认为它是新程序并重新弹窗**——这是 Apple 的 ACL 行为,不是 keyland 的 bug,处置办法见 [security-model.md](security-model.md) 末尾。
