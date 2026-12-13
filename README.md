@@ -57,6 +57,7 @@ keyland backup --gen-passphrase                  # 抄下那条一次性口令;�
 | token 生成与轮换 | 本地能造的四类（`hex32`/`github-webhook`/`base64url32`/`base62-40`）`keyland gen` / `add --format` 直接造、`rotate` 换新的盖上（旧值进 `item_history`，`history` 看版本）；GitHub PAT、AWS、Stripe、JWT **只校验形状不生成**（本地拼的形状对但没人认），粘贴截断当场就报 |
 | 到期提醒与定期清理 | `keyland serve` / `ui run` 里的 30 秒 tick 扫 `job` 表:还剩 7 天 / 1 天 / 已过期 各提醒一次(不刷屏,续期后重新提醒),备份按保留数剪(本地 14、云端 7);`keyland jobs ls \| run` 手跑 |
 | 审计 | 每次签名 / 读取 / 备份 / 恢复 / 读托管口令落一行,只记指纹、字节数、文件名、口令来源,不记明文也不记口令 |
+| 给模型用 | `keyland mcp` 把库挂成 MCP 服务（14 个工具，协议 2026-07-28）：默认只给指纹与元数据，唯一的明文出口 `item_get` 要本机用户带 `--allow-reveal` 才开，写入类工具连现造的值都不回显；审计记成 `mcp:<客户端名>`；`--print-config` 出客户端配置，只有 shell 的 agent 用 `skills/keyland/SKILL.md` |
 
 ## 现在还不干什么(别踩)
 
@@ -98,6 +99,7 @@ docs/                   用户文档 + DESIGN(as-built)
 | [docs/backup.md](docs/backup.md) | `.klb` 的字节布局、两种密钥来源、什么时候会解不开 |
 | [docs/ssh-agent.md](docs/ssh-agent.md) | agent 协议支持到什么程度、带口令的 key 为什么要先 unlock |
 | [docs/infisical-compat.md](docs/infisical-compat.md) | 哪些官方 CLI 命令能用、哪些命令改不动地址所以永远不能用 |
+| [docs/mcp.md](docs/mcp.md) | 客户端怎么接、14 个工具各给什么、为什么明文默认关 |
 | [docs/security-model.md](docs/security-model.md) | 防什么、不防什么,以及威胁边界的原话 |
 | [docs/roadmap.md](docs/roadmap.md) | 已完成/进行中/没做,和为什么是这个顺序 |
 | [docs/DESIGN.md](docs/DESIGN.md) | as-built 设计文档(含踩过的坑与验收记录) |

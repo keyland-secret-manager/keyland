@@ -43,6 +43,29 @@ public enum Util {
 
     public static func now() -> Int { Int(Date().timeIntervalSince1970) }
 
+    /// `YYYY-MM-DD` → unix 秒，按**本机时区**的零点。
+    /// 按 UTC 解析的话，东八区写 `--expires 2027-03-01` 会在 `ls` 里显示成
+    /// `2027-03-01 08:00:00`，看着像差了一天 —— 用户写日期想的是自己那儿的零点。
+    /// CLI 与 MCP 共用这一处，两边对同一个日期的理解必须一致。
+    public static func parseLocalDate(_ text: String) -> Int? {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = TimeZone.current
+        f.dateFormat = "yyyy-MM-dd"
+        guard let d = f.date(from: text) else { return nil }
+        return Int(d.timeIntervalSince1970)
+    }
+
+    /// 本机时区的 `yyyy-MM-dd HH:mm:ss`。审计、`ls`、MCP 的输出都用它：同一台机器上
+    /// "什么时候"只该有一种写法（`locale` 相关的格式让单测钉不住）。
+    public static func stamp(_ ts: Int) -> String {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = TimeZone.current
+        f.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        return f.string(from: Date(timeIntervalSince1970: TimeInterval(ts)))
+    }
+
     /// 终端里读一行口令：关掉回显，别把口令打进日志/录屏。
     /// 不是 tty 就返回 nil —— 调用方改走 `--stdin` / `--passphrase-from-file`（launchd 起的
     /// 进程没有 tty，这也是 CLI 只在用户终端里做交互的原因）。

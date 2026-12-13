@@ -179,6 +179,17 @@ infisical secrets-manager run --domain=$INFISICAL_URL_NO_UPDATE --projectId=defa
 - **复制** = `vault.reveal(item:actor:"menu")` ⇒ 进 `audit` 表，actor 新值 `menu`（与 `cli:uidN` / `ssh-agent` / `restore` 并列）。`NSPasteboard` 没有系统级"到点自动清"，所以自己起定时器，`changeCount` 还是我们的时候才 `clearContents()`（否则会把用户后来复制的东西清掉）；同时按社区约定附一条 `org.nspasteboard.ConcealedType`，免得别的剪贴板管理器把密码当普通内容归档。
 - **通知**走 `UNUserNotificationCenter`，而它**硬要求 bundle identifier**（非 bundle 进程拿不到授权），所以裸二进制里这条就是不可用：`ui run` 在菜单里明写一行"通知不可用"，`serve` 与 `keyland jobs run` 把该发的打印出来（launchd 下落在 `agent.log`），不做静默 no-op。提醒由 `Jobs.swift` 的定期 job 触发 —— **没用 launchd `StartCalendarInterval`**（§12 原来的想法）：`serve` / `ui run` 本来就是唯一常驻进程，进程内 30 秒 tick 扫 `job` 表（§2）比多装一个 LaunchAgent 少一处状态，`keyland serve --tick N` 还能把 tick 调短好验收。到期分三档（还剩 7 天 / 还剩 1 天 / 已过期）各提醒一次，发过没发过记在 `meta` 表里，不刷屏；**键里带着 `expires_at`**，所以把到期时间往后改（续期）等于换个键，会重新提醒。提醒的内容只有名字与相对时间，永远没有值。插件钩子那套（用户提过的 install/uninstall 与续期 hook）在 M5，这块只把"到期"当一种健康检测喂给它。
 
+### 6.3 MCP 面（M5-2，`MCP.swift` + `MCPTools.swift`）
+
+给模型用的第三张脸（前两张：CLI 走 UDS、HTTP/UDS 的 Infisical 兼容面）。传输是 stdio，一行一条 JSON-RPC，客户端拉起子进程 —— 所以 `MCPServer` 是 **class 且一个会话一个实例**：客户端在握手/任意请求里报的 `clientInfo.name` 要存下来写审计，struct 改不了（第一次写成 struct，`self is immutable` 直接编译不过）。
+
+- **它存在的理由是权限有地方落地**，不是"让模型少打几条命令"。CLI 的输出模型也读得懂，但审计只会写 `cli:uid501`，且没有任何一处能声明"这个动作模型不许做"。现在 MCP 的审计是 `mcp[:<客户端名>]`，和 `cli:uidN` / `http:uds` / `ssh-agent` / `menu` / `restore` 并列。
+- **明文只有一道出口**：`item_get`，默认拒（`--allow-reveal` 才开，开关是本机用户的一次决定，模型改不了）。理由写在工具描述里也写在 `docs/mcp.md`：值进了对话就可能随提示送出这台机器，那已经不是"本机读取"。其余工具只给 `publicHint`（头 8 尾 4 / `SHA256:`）、字节数、版本、到期状态 —— 够认条目，不够把凭据带走。写入类（`item_add --format` / `token_generate` / `item_rotate`）**收了值也不回显**，现造的凭据只落库。
+- **形状校验跟 CLI 同源**（`Tokens`）：`item_add` 带 `format` 先验形状，`force` 才放行；`kind=ssh_key` 真解析私钥并自动填 `SHA256:` 指纹。`value_from_file` 是故意留的入口，值不必经过对话。
+- **协议**：现行 2026-07-28 —— 版本随每条请求 `params._meta["io.modelcontextprotocol/protocolVersion"]` 走，`server/discover` 是发现方法，`initialize` 可选。认不了的版本：`_meta` 那条路回 `-32022` 并附 `supported`/`requested`；`initialize` 那条路**不报错**，答我们自己支持的版本让客户端自己决定走不走（老规范就是这么定的，两种语义别搞混，测试 `testUnknownProtocolVersionRejectedNotIgnored` 各测一半）。`tools/list` 带 `resultType:"complete"` / `ttlMs` / `cacheScope:"private"`（条目名与指纹是本机私有数据，不许共享缓存）。工具失败走 `result.isError` + 一句能照着改的话，`-32602` 只留给"没有这个工具"。
+- **stdout 是协议通道**：日志一律 stderr（`MCPServer.log`），EOF 即优雅退出。这条是规范的 MUST NOT，违反了表现是客户端随机解析失败，极难查，所以 `run()` 里除了 `handle` 的返回值什么都不写。
+
+
 ## 7. 自研 SSH agent（M3，杀手特性）—— 已落地
 
 两条 socket 各说各的话：`agent.sock` 说 JSON/HTTP-over-UDS，`ssh.sock` 说 OpenSSH agent 协议。"同一 socket 上按首 4 字节分发"是不可行的 —— agent 的长度字段和 HTTP 方法的首字节会撞，所以物理分开。`SSH_AUTH_SOCK` 用 `eval "$(keyland ssh-sock --print-env)"` 设。
@@ -383,3 +394,9 @@ M3 验收（真跑过。OrbStack 里 `alpine + openssh` 的 sshd 听 `127.0.0.1:
 3. **`NSApp.terminate` 对从终端裸起的进程不一定管用**：退出走的是 AppleEvent，没有 bundle / 没在 LaunchServices 注册的进程收不到，于是 `run()` 不返回、进程赖着不走（`NSApp.stop` 也没让它返回）。现在 `terminate()` = `cancelTracking()` + `terminate` + 一个 common 模式 timer 兜底 `exit(0)`，菜单里的「退出」和 `ui smoke` 共用这一条路。
 4. **`screencapture` 在没有"屏幕录制"授权时不报错，只给你一张全黑的图**（同一台机器两次抓图像素级相同 = 画面根本没进去）。所以渲染层的验收不能只靠截图：结构靠 `ui smoke --print-menu` 打文本，行为靠剪贴板与审计，截图只当锦上添花。
 5. 顺手记一条设计回退：`--click` 原来隐含"把菜单弹开"，于是 harness 一点就卡在模态里出不来。现在 `--click` 只触发那一行的动作（不开菜单也能点，`performActionForItem` 不要求可见），弹菜单是 `--open` 的事。
+
+**M4 边角（2026-12-12）**：`AuthLog.swift`（兼容面的 401 进 `auth_log` 表，`keyland audit` 里看得见"谁敲门没敲开"，不带 bearer 也不带失败原因的原文）与 `AgentLog.swift`（`agent.log` 按大小轮转，`--log-file` 那条路径不再无限长大）。审计表从此有三类来源：本机动作（`audit`）、网络认证失败（`auth_log`）、SSH 签名（`audit` + `agent.log`）。
+
+**M5-2（2026-12-13）**：MCP 服务（见 §6.3）+ `skills/keyland/SKILL.md`（只有 shell 的 agent 用的那份说明书）。测试 21 例（`MCPTests`），盯的是发现不了的错：各种响应里搜不到明文、`item_get` 默认拒且不写 `reveal` 审计、开关打开后审计是 `mcp:claude`、通知不回话、"没有这个工具"是 `-32602` 而工具失败是 `isError`。端到端真跑过：真进程 stdin→stdout 六问六答（通知那轮 stdout 不出声）、stderr 只有两行日志、`--allow-reveal` 开与关的取文明文对照、`mcp --print-config` 的 `command` 是绝对路径且带上 `KEYLAND_HOME`。
+
+踩到的一条：`readLine` 只有 `strippingNewline:` 参数，没有 `separator:`/`encoding:`（想当然写了 stdio 分行的签名，编译期就炸，省了一次运行时调查）。

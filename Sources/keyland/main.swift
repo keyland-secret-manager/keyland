@@ -70,23 +70,7 @@ func parseArgs(_ args: [String]) -> ParsedArgs {
     return p
 }
 
-func parseDate(_ s: String) -> Int? {
-    let f = DateFormatter()
-    f.locale = Locale(identifier: "en_US_POSIX")
-    // 按本机时区解析：写 --expires 2027-03-01 想的是自己那儿的 3 月 1 号零点。
-    // 按 UTC 解析的话，东八区 `ls` 会显示 `2027-03-01 08:00:00`，看着像差了一天。
-    f.timeZone = TimeZone.current
-    f.dateFormat = "yyyy-MM-dd"
-    guard let d = f.date(from: s) else { return nil }
-    return Int(d.timeIntervalSince1970)
-}
-
-func iso(_ ts: Int) -> String {
-    let f = DateFormatter()
-    f.locale = Locale(identifier: "en_US_POSIX")
-    f.dateFormat = "yyyy-MM-dd HH:mm:ss"
-    return f.string(from: Date(timeIntervalSince1970: TimeInterval(ts)))
-}
+func iso(_ ts: Int) -> String { Util.stamp(ts) }
 
 /// 调用方有没有从外头给值。一个都没给、而 `--format` 又是本地能造的那一类，`add` 就现造一条 ——
 /// 这样"生成 + 入库"是一条命令走完的，值不必经过 argv、也不必落终端。
@@ -290,7 +274,10 @@ keyland — macOS 原生 SSH 密钥 / token 保管器
   keyland export ssh --name NAME [--dest ~/.ssh/NAME] [--force] [--ssh-add|--ssh-add-plain]
   keyland verify ssh --name NAME --pub PATH     拿 OpenSSH 自己算的公钥对指纹
   keyland audit [--limit N]                     谁在什么时候取过什么
-  keyland serve [--port N] [--tick 30]           前台起 agent：127.0.0.1 上的 Infisical 兼容只读面 + agent.sock + ssh.sock
+  keyland serve [--port N] [--tick 30] [--log-file PATH]
+                                                前台起 agent：127.0.0.1 上的 Infisical 兼容只读面 + agent.sock + ssh.sock
+                                                --log-file 把 stdout/stderr 换到那个文件并按大小轮转（launchd 用的就是这条；
+                                                不给就照旧打终端）
   keyland url [--print-env]                      agent 地址（--print-env 连 export 行一起打，能直接 eval）
   keyland token [--rotate]                       HTTP bearer
   keyland agent install|uninstall|status          开机自启（~/Library/LaunchAgents/com.keyland.agent.plist）
@@ -310,7 +297,7 @@ keyland — macOS 原生 SSH 密钥 / token 保管器
   keyland recovery [ls | show NAME | rm NAME]     本机托管的恢复口令(默认 ls)
 
 菜单与到期：
-  keyland ui run [--copy-ttl 15] [--port N] [--tick 30]
+  keyland ui run [--copy-ttl 15] [--port N] [--tick 30] [--log-file PATH]
                                                 菜单栏(列表/搜索/复制)+ 就地起 agent：它就是 serve 的宿主
   keyland ui dump [--json] [--query Q] [--now TS] [--ssh]
                                                 菜单栏的 view-model，没 GUI 也能看；CI 靠它验收
@@ -336,6 +323,12 @@ token 的形状、生成与轮换：
   keyland history NAME [--env ENV]              这一条被换下来过哪些版本（版本、时间、原因；值不外泄）
   keyland expires NAME --expires YYYY-MM-DD | --clear
                                                 改到期时间（到期提醒按新时间重新发一遍）
+
+给模型与 MCP 客户端用：
+  keyland mcp [--allow-reveal]                   stdio 上的 MCP 服务（一行一条 JSON-RPC，客户端拉起子进程）
+                                                默认只给指纹、字节数与元数据；明文出口 item_get 是关的，
+                                                开了 --allow-reveal 才给 —— 值进了对话就可能随提示送出这台机器
+  keyland mcp --print-config                     打一段能直接贴进客户端的 mcpServers 配置（绝对路径与 env 都填好）
 
 当 OpenSSH 的 agent 用（库里 kind=ssh_key 的 ed25519 条目）：
   keyland serve &                                 # 或 keyland agent install
@@ -442,19 +435,37 @@ private func tickSeconds(_ raw: String?) -> Int {
     return n
 }
 
+/// `--log-file`（launchd 那条路用）：把 fd 1/2 换到日志文件。不给这个开关就照旧打终端 ——
+/// 把前台进程的输出偷偷搬进文件，比不打还烦人。返回路径是给 tick 轮转用的。
+private func attachLogFile(_ raw: String?) -> String? {
+    guard let path = raw else { return nil }
+    do { try AgentLog.start(path: path) }
+    catch let e as AgentLog.Failure { fail(e.description) }
+    catch { fail("日志文件起不来：\(error)") }
+    return path
+}
+
 /// 定时器必须有个长命的东西拿着：`DispatchSource` 一出作用域就被释放（§14 M2 里信号源
 /// 踩过同一个坑，那次的后果是 `kill -TERM` 都弄不死 agent）。
 private var jobTimer: DispatchSourceTimer?
 
 /// 给常驻进程装 job 的 tick。跑 job 这件事必须挪到 agent 那条串行队列上 —— `Vault`
 /// 不加锁（§6.2），两个线程同时摸它是会出事的。
-private func attachJobTick(_ runner: JobRunner, service: AgentService, interval: Int) {
+/// `logPath` 给了就顺手在这个 tick 里轮转日志：长期打日志的就是这个进程，而定时器已经在了。
+private func attachJobTick(_ runner: JobRunner, service: AgentService, interval: Int, logPath: String? = nil) {
     let src = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .utility))
     // 第一次不立刻跑：起进程的时候 agent 自己那摊事更要紧
     src.schedule(deadline: .now() + Double(interval), repeating: Double(interval), leeway: .seconds(2))
     src.setEventHandler {
         do { _ = try service.onWork { try runner.tick() } }
         catch { note("job 这一轮没跑成：\(error)") }
+        if let logPath {
+            do {
+                if try AgentLog.rotateIfNeeded(path: logPath) {
+                    note("日志过 1 MiB 了，旧的挪到 \(logPath)\(AgentLog.rotatedSuffix)")
+                }
+            } catch { note("日志没轮转：\(error)") }
+        }
     }
     src.resume()
     jobTimer = src
@@ -468,7 +479,7 @@ private func detachJobTick() {
 /// 子命令都在这下面跑；顶层兜住抛出的错误，别把 Swift 的 fatal error 甩给用户看。
 func dispatch() throws {
     // 多余的位置参数不该被静悄悄忽略：`add ssh X` 会默默存出一个名叫 "ssh" 的条目。
-    let maxPositional = ["export": 2, "verify": 2, "project": 2, "backup": 0, "recovery": 2][command] ?? 1
+    let maxPositional = ["export": 2, "verify": 2, "project": 2, "backup": 0, "recovery": 2, "mcp": 0][command] ?? 1
     if args.positional.count > maxPositional {
         fail("\(command) 最多 \(maxPositional) 个位置参数，多出来的是「\(args.positional[maxPositional])」（名字用位置参数，其余走 --kind/--name/--value-from-*）")
     }
@@ -563,6 +574,8 @@ func dispatch() throws {
             }
             break
         }
+        // 日志接管要赶在第一条打印之前：KEK 来源那类警告也该进文件（launchd 下没人看终端）
+        let logPath = attachLogFile(args.flag("log-file"))
         guard let rt = startRuntime(portFlag: args.flag("port")) else {
             fail("这个数据目录已经有 agent 在跑了（\(paths.lockURL.path) 被锁着）；先 keyland agent status")
         }
@@ -573,7 +586,7 @@ func dispatch() throws {
         out("Ctrl-C 停")
         let tick = tickSeconds(args.flag("tick"))
         try service.onWork { try rt.jobs.prepare() }
-        attachJobTick(rt.jobs, service: service, interval: tick)
+        attachJobTick(rt.jobs, service: service, interval: tick, logPath: logPath)
         out("定期 job：每 \(tick) 秒扫一次 job 表（到期提醒 / 备份清理），排期看 keyland jobs ls")
         // Ctrl-C / kill / launchd bootout 都得走 stop()：撤 socket 与 port 文件，别留下没人听的 socket
         service.handleSignals()
@@ -709,7 +722,7 @@ func dispatch() throws {
         let vault = openVault()
         var expires: Int?
         if let e = args.flag("expires") {
-            guard let ts = parseDate(e) else { fail("--expires 要 YYYY-MM-DD，例 2027-01-31") }
+            guard let ts = Util.parseLocalDate(e) else { fail("--expires 要 YYYY-MM-DD，例 2027-01-31") }
             expires = ts
         }
         let environment = args.flag("env") ?? Environment.default
@@ -970,14 +983,37 @@ func dispatch() throws {
             guard let raw = args.flag("expires") else {
                 fail("得给 --expires YYYY-MM-DD，或者 --clear 让它不再过期")
             }
-            guard let parsed = parseDate(raw) else { fail("--expires 要 YYYY-MM-DD，例 2027-01-31") }
+            guard let parsed = Util.parseLocalDate(raw) else { fail("--expires 要 YYYY-MM-DD，例 2027-01-31") }
             ts = parsed
         }
-        let updated = try vault.setExpiry(item: item, to: ts, actor: "cli:uid\(getuid())")
+        _ = try vault.setExpiry(item: item, to: ts, actor: "cli:uid\(getuid())")
         out("\(item.name) 的到期时间：\(ts.map { iso($0) } ?? "不再过期")")
         if ts != nil {
             out("  到期提醒按新时间重来：还剩 7 天 / 1 天 / 已过期 各一次，旧那份去重记录挡不住它")
         }
+
+    case "mcp":
+        // 客户端配置里的 command 必须是绝对路径，env 也得带上：客户端起的子进程不继承你现在这个 shell
+        if args.bool("print-config") {
+            let binary = (try? LaunchAgent.absoluteExecutable(CommandLine.arguments[0]))
+                ?? CommandLine.arguments[0]
+            var server: [String: JSONValue] = [
+                "command": .string(binary),
+                "args": .array(["mcp"].map { JSONValue.string($0) }
+                    + (args.bool("allow-reveal") ? [.string("--allow-reveal")] : [])),
+            ]
+            if let home = ProcessInfo.processInfo.environment["KEYLAND_HOME"], !home.isEmpty {
+                server["env"] = .object(["KEYLAND_HOME": .string(home)])
+            }
+            let config = JSONValue.object(["mcpServers": .object(["keyland": .object(server)])])
+            out(String(decoding: config.serialized(pretty: true), as: UTF8.self))
+            note("贴进客户端的 MCP 配置（Claude Desktop / Cursor / Claude Code 都是这一段，位置不同）")
+            break
+        }
+        // stdio 上的 MCP 服务：stdout 是协议通道，一条都不许打别的东西上去（日志走 stderr）
+        let vault = openVault()
+        let server = MCPServer(vault: vault, allowReveal: args.bool("allow-reveal"))
+        server.run()
 
     case "audit":
         let vault = openVault()
@@ -1231,6 +1267,7 @@ func dispatch() throws {
         let sub = args.positional.first ?? "dump"
         if sub == "run" {
             // 菜单栏就是 serve 的宿主（§2）：一个进程里既有三条 accept 线程也有 NSStatusItem。
+            let logPath = attachLogFile(args.flag("log-file"))
             guard let rt = startRuntime(portFlag: args.flag("port")) else {
                 fail("这个数据目录已经有 agent 在跑了（\(paths.lockURL.path) 被锁着）。"
                      + "菜单栏要独占它：先 keyland agent uninstall，或者只跑菜单栏、别再跑 headless serve")
@@ -1243,7 +1280,7 @@ func dispatch() throws {
             out("图标在屏幕右上角；Ctrl-C 或菜单里「退出」停。SSH_AUTH_SOCK：eval \"$(keyland ssh-sock --print-env)\"")
             let tick = tickSeconds(args.flag("tick"))
             try rt.service.onWork { try rt.jobs.prepare() }
-            attachJobTick(rt.jobs, service: rt.service, interval: tick)
+            attachJobTick(rt.jobs, service: rt.service, interval: tick, logPath: logPath)
             if !CenterNotifier.available {
                 // §6.2：裸二进制拿不到通知授权。不装死，也不静默 no-op —— 菜单里明写一行
                 controller.notices = ["通知不可用：到期提醒只能打印，真通知要跑打包好的 Keyland.app"]

@@ -285,6 +285,19 @@ $ keyland jobs run
 
 **真通知要跑打包好的 `Keyland.app`**：`UNUserNotificationCenter` 硬要 bundle identifier，从终端裸跑的 `ui run` / `serve` 拿不到授权。这不是静默 no-op —— `ui run` 在菜单里明写一行"通知不可用"，`jobs run` 与 launchd 下的 agent 则把该发的打印出来（`keyland agent status` 指的那份 `agent.log` 里能看见）。
 
+## 给模型用（MCP）
+
+```
+keyland mcp [--allow-reveal]     stdio 上的 MCP 服务，客户端拉起子进程，一行一条 JSON-RPC
+keyland mcp --print-config       打一段能贴进客户端的 mcpServers 配置（绝对路径与 env 填好）
+```
+
+14 个工具，默认**没有一个能读到明文**：`item_list` 给指纹与字节数，`item_add` / `token_generate` / `item_rotate` 收了值也不回显。唯一的明文出口 `item_get` 要本机用户带 `--allow-reveal` 重启这个服务才开（值进了对话就可能随提示送出这台机器）。工具失败回 `isError` + 一句能照着改的话，不是 JSON-RPC 错误。审计写成 `mcp:<客户端名>`，和 `cli:uid501`、`http:uds` 分得开。
+
+协议是现行的 **2026-07-28**（版本随每条请求的 `_meta` 走、`server/discover` 发现），`initialize` 那一代的老客户端照接；认不了的版本回 `-32022`，不装懂。stdout 上只许有协议消息，日志走 stderr。
+
+细节与客户端配置：[给模型用](mcp.md)。给只有 shell 的 agent 用的 skill 在 `skills/keyland/SKILL.md`。
+
 ## 还没实现的命令
 
 `keyland run`（往子进程注入 env）、`keyland import …` —— 都不存在,现在跑会当成未知子命令报错。计划见 [roadmap.md](roadmap.md)。

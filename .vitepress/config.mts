@@ -13,6 +13,7 @@ const pages = [
   ['backup', '备份与恢复'],
   ['ssh-agent', '当 SSH agent 用'],
   ['infisical-compat', '兼容 infisical'],
+  ['mcp', '给模型用'],
   ['security-model', '安全模型'],
   ['roadmap', '路线图'],
 ] as const
@@ -52,7 +53,7 @@ export default defineConfig({
     ],
     sidebar: [
       group('上手', ['getting-started']),
-      group('用法', ['cli', 'backup', 'ssh-agent', 'infisical-compat']),
+      group('用法', ['cli', 'backup', 'ssh-agent', 'infisical-compat', 'mcp']),
       group('边界与计划', ['security-model', 'roadmap']),
     ],
     outline: { level: [2, 3], label: '本页' },
