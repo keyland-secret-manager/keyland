@@ -14,6 +14,9 @@ node_modules/
 .vitepress/dist/
 .vitepress/cache/
 
+# 推广卡渲染的临时 HTML（scripts/render.mjs 落下的）
+docs/promo-cards/.render-*.html
+
 # 备份文件:内容是密文,但仍是密钥材料
 *.klb
 
