@@ -384,11 +384,11 @@ final class MenuBarController: NSObject, NSMenuDelegate, NSSearchFieldDelegate, 
             sub.autoenablesItems = false
             let entries: [(String, Selector)] = [
                 ("复制公钥", #selector(copyPublicOf(_:))),
+                ("分享…（公钥）", #selector(sharePublicRow(_:))),
                 ("装进 ~/.ssh", #selector(installToDotSSHRow(_:))),
                 ("公钥进 iCloud", #selector(installToICloudRow(_:))),
+                ("送到我的设备（AirDrop 私钥）…", #selector(sharePrivateRow(_:))),
                 ("复制私钥（慎）", #selector(copyValue(_:))),
-                ("分享私钥文件（AirDrop 等）…", #selector(sharePrivateRow(_:))),
-                ("分享公钥…", #selector(sharePublicRow(_:))),
                 ("在管理页打开", #selector(openInManage(_:))),
                 ("删除…", #selector(deleteRow(_:))),
             ]
@@ -474,42 +474,73 @@ final class MenuBarController: NSObject, NSMenuDelegate, NSSearchFieldDelegate, 
         menu.addItem(rowItem(row))
     }
 
-    /// 子菜单「分享公钥…」：公钥是公开材料，直接走分享面板（AirDrop / 备忘录 / 别的应用）。
+    /// 子菜单「分享…」= **对外分享 = 公钥**（公开材料，随便给）：走分享面板（AirDrop / 备忘录 / 别的应用）。
     @objc private func sharePublicRow(_ sender: NSMenuItem) {
         guard let tag = sender.representedObject as? RowTag else { return }
         statusItem?.menu?.cancelTracking()   // 菜单的模态跟踪里弹面板会死锁
         sharePublic(tag)
     }
 
-    /// 子菜单「分享私钥文件…」：一确认就走分享面板 —— **初衷就在这**：造完一把 key，
-    /// AirDrop 给手机上 moshi / Shellfish 这类客户端直接导入。
+    /// 子菜单「送到我的设备…」：私钥文件 AirDrop 给自己的手机（moshi / Shellfish 这类客户端导入）
+    /// —— 对外的分享一律是公钥（上一条），这条只服务"把自己的 key 带到自己设备"。
     @objc private func sharePrivateRow(_ sender: NSMenuItem) {
         guard let tag = sender.representedObject as? RowTag else { return }
         statusItem?.menu?.cancelTracking()
         confirmAndSharePrivate(tag)
     }
 
-    /// 子菜单「删除…」：确认后删条目（旧值进 item_history 供审计）。
+    /// 子菜单「删除…」：先认"装出去的副本"（内容哈希一致 = 我们的副本），问要不要一起删；
+    /// 用户改过的文件（哈希不一致）永远不碰。**先认后删** —— 条目没了就再也对不了哈希。
     @objc private func deleteRow(_ sender: NSMenuItem) {
         guard let tag = sender.representedObject as? RowTag else { return }
         statusItem?.menu?.cancelTracking()
+        let prep: Result<[SSHKey.InstalledCopy], Error> = service.onWork {
+            do {
+                guard let item = try vault.item(id: tag.id) else { return .success([]) }
+                let value = try vault.reveal(item: item, actor: "menu")
+                let parsed = try? SSHKey.parsePrivate(value)
+                let pub = (parsed?.publicKeyBlob.flatMap { SSHKey.publicKeyLine(blob: $0, comment: tag.name) }) ?? ""
+                return .success(SSHKey.installedCopies(name: tag.name, privatePEM: value, publicLine: pub))
+            } catch { return .failure(error) }
+        }
+        let copies = (try? prep.get()) ?? []
+        let mine = copies.filter { $0.matches }
         let alert = NSAlert()
         alert.messageText = "删除 \(tag.name)？"
-        alert.informativeText = "不可恢复（旧值进 item_history 供审计）。真要删就确认。"
-        alert.addButton(withTitle: "删")
-        alert.addButton(withTitle: "算了")
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
-        let out: Result<Void, Error> = service.onWork {
+        var info = "库里这条不可恢复（旧值进 item_history 供审计）。"
+        if !copies.isEmpty {
+            info += "\n\n装出去的副本：\n" + copies.map {
+                "  \($0.matches ? "✓" : "✗") \($0.kind)  \($0.path)" + ($0.matches ? "" : "（内容不一样，不碰）")
+            }.joined(separator: "\n")
+        }
+        alert.informativeText = info
+        var purge = false
+        if mine.isEmpty {
+            alert.addButton(withTitle: "删条目")
+            alert.addButton(withTitle: "取消")
+            guard alert.runModal() == .alertFirstButtonReturn else { return }
+        } else {
+            alert.addButton(withTitle: "条目和 ✓ 副本一起删")
+            alert.addButton(withTitle: "只删条目")
+            alert.addButton(withTitle: "取消")
+            let resp = alert.runModal()
+            guard resp != .alertThirdButtonReturn else { return }
+            purge = (resp == .alertFirstButtonReturn)
+        }
+        let out: Result<[String], Error> = service.onWork {
             do {
-                guard let item = try vault.item(id: tag.id) else { return .success(()) }
+                guard let item = try vault.item(id: tag.id) else { return .success([]) }
                 try vault.delete(item: item, actor: "menu")
-                return .success(())
+                if purge {
+                    for c in mine { try? FileManager.default.removeItem(atPath: c.path) }
+                }
+                return .success(purge ? mine.map { $0.path } : [])
             } catch { return .failure(error) }
         }
         switch out {
         case .failure(let e): complain("没删掉：\(e)")
-        case .success:
-            flash("删了 \(tag.name)")
+        case .success(let gone):
+            flash("删了 \(tag.name)" + (gone.isEmpty ? "" : "，副本 \(gone.count) 份也删了"))
             if let menu = statusItem?.menu { populate(menu) }
         }
     }
@@ -538,7 +569,7 @@ final class MenuBarController: NSObject, NSMenuDelegate, NSSearchFieldDelegate, 
 
     private func confirmAndSharePrivate(_ tag: RowTag) {
         let alert = NSAlert()
-        alert.messageText = "把 \(tag.name) 的私钥文件交给别的应用？"
+        alert.messageText = "把 \(tag.name) 的私钥文件送到你的设备？"
         alert.informativeText = "分享出去的是这把钥匙的副本（0600 的临时文件）：AirDrop 给手机上 moshi / Shellfish 这类客户端导入，"
             + "或 1Password / Secretive 收进自己的库 —— 从那一刻起那份副本归对方管，keyland 收不回。公钥不需要这一步。"
         alert.addButton(withTitle: "分享私钥文件")

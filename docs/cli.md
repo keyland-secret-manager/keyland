@@ -16,7 +16,7 @@
 |---|---|
 | `keyland init` | 建目录(0700)与库、KEK 进钥匙串、铸 HTTP bearer、建 `default` 项目；幂等 |
 | `keyland status` | 数据目录 / KEK 来源 / install id / 条目数 / agent 与 `ssh.sock` 在不在 / 能签的身份 |
-| `keyland version` | `keyland 0.3.8 (schema 1)` |
+| `keyland version` | `keyland 0.3.9 (schema 1)` |
 
 ## 项目
 
@@ -171,7 +171,7 @@ keyland ui notify [--send]                               # 通知为什么没来
 keyland ui page                               # 浏览器开管理页（URL 带 #token）
 ```
 
-- token 行点一下 = 复制值；**ssh 行是二级菜单**：复制公钥 / 装进 `~/.ssh` / 公钥进 iCloud / 复制私钥（慎）/ 分享私钥文件（AirDrop 等）/ 分享公钥 / 在管理页打开（定位高亮）/ 删除。复制反馈走**系统通知**（图标不动、托盘不塞提示）；剪贴板带 `ConcealedType`，默认 15 秒后清。
+- token 行点一下 = 复制值；**ssh 行是二级菜单**：复制公钥 / 分享…（**对外 = 公钥**）/ 装进 `~/.ssh` / 公钥进 iCloud / 送到我的设备（AirDrop 私钥，给 moshi/Shellfish 导入）/ 复制私钥（慎）/ 在管理页打开（定位高亮）/ 删除。复制反馈走**系统通知**（图标不动、托盘不塞提示）；剪贴板带 `ConcealedType`，默认 15 秒后清。
 - 菜单里一行**通知检测**（允许 / 被关 / 没问过 / 没打包）：授权只有第一次弹框，错过就一直静默。
 - `ui dump` 全程不解密；`ui smoke` 是渲染层的验收口（截图这条路不可靠：没屏幕录制授权的 `screencapture` 只给一张全黑图）。
 - 菜单里有「新建 SSH 密钥…」（问名字 → 造 ed25519 → 指纹入库，公钥可复制）和「管理页面…」（浏览器）；有新版那行是「更新并重启到 …」，点了就地装。

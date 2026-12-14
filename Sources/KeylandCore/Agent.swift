@@ -35,7 +35,7 @@ public struct AgentRouter {
         }
     }
 
-    public static let version = "0.3.8"
+    public static let version = "0.3.9"
 
     public let vault: Vault
     public let bearer: String
@@ -126,6 +126,8 @@ public struct AgentRouter {
             return manageInstallSSHKey(req)
         case ("POST", "/api/v1/tokens"):
             return manageCreateToken(req)
+        case ("POST", "/api/v1/ssh-keys/copies"):
+            return manageCopies(req)
         case ("DELETE", "/api/v1/keys"):
             return manageDelete(req)
         case ("GET", "/api/v1/formats"):
@@ -448,6 +450,29 @@ public struct AgentRouter {
         catch { return .apiError(500, "\(error)") }
     }
 
+    /// 删除前预览"装出去的副本"（内容哈希一致 = 我们的副本）—— 页面删条目前列给人看。
+    private func manageCopies(_ req: HTTPRequest) -> HTTPResponse {
+        guard let body = try? JSON.parse(req.body),
+              let name = body["name"]?.stringValue, !name.isEmpty else {
+            return .apiError(400, "要 name（条目名）")
+        }
+        let project = body["project"]?.stringValue ?? "default"
+        let env = body["env"]?.stringValue ?? Environment.default
+        do {
+            guard let item = try vault.item(slug: project, name: name, kind: .sshKey, environment: env) else {
+                return .apiError(404, "没有 ssh_key \(name)")
+            }
+            let value = try vault.reveal(item: item, actor: "page")
+            let parsed = try? SSHKey.parsePrivate(value)
+            let pub = (parsed?.publicKeyBlob.flatMap { SSHKey.publicKeyLine(blob: $0, comment: item.name) }) ?? ""
+            let copies = SSHKey.installedCopies(name: item.name, privatePEM: value, publicLine: pub)
+            return .json(200, .object(["copies": .array(copies.map {
+                .object(["path": .string($0.path), "kind": .string($0.kind), "matches": .bool($0.matches)])
+            })]))
+        } catch let e as KeylandError { return .apiError(400, e.message) }
+        catch { return .apiError(500, "\(error)") }
+    }
+
     private func manageDelete(_ req: HTTPRequest) -> HTTPResponse {
         guard let body = try? JSON.parse(req.body),
               let name = body["name"]?.stringValue, !name.isEmpty else {
@@ -456,12 +481,31 @@ public struct AgentRouter {
         let project = body["project"]?.stringValue ?? "default"
         let env = body["env"]?.stringValue ?? Environment.default
         let kind = body["kind"]?.stringValue.flatMap(ItemKind.init(rawValue:))
+        let purge = body["purge"]?.boolValue ?? false
         do {
             guard let item = try vault.item(slug: project, name: name, kind: kind, environment: env) else {
                 return .apiError(404, "没有这条：\(project)/\(env)/\(name)")
             }
+            // 先认副本（哈希一致 = 我们的），purge 才一起删 —— 条目没了就对不了哈希
+            var deletedCopies: [String] = []
+            var skipped: [String] = []
+            if item.kind == .sshKey {
+                let value = try vault.reveal(item: item, actor: "page")
+                let parsed = try? SSHKey.parsePrivate(value)
+                let pub = (parsed?.publicKeyBlob.flatMap { SSHKey.publicKeyLine(blob: $0, comment: item.name) }) ?? ""
+                for c in SSHKey.installedCopies(name: item.name, privatePEM: value, publicLine: pub) {
+                    if c.matches {
+                        if purge { try? FileManager.default.removeItem(atPath: c.path); deletedCopies.append(c.path) }
+                        else { skipped.append(c.path) }
+                    } else {
+                        skipped.append(c.path + "（内容不一样，没动）")
+                    }
+                }
+            }
             try vault.delete(item: item, actor: "page")
-            return .json(200, .object(["deleted": .string(name)]))
+            return .json(200, .object(["deleted": .string(name),
+                                       "deletedCopies": .array(deletedCopies.map { .string($0) }),
+                                       "skipped": .array(skipped.map { .string($0) })]))
         } catch let e as KeylandError { return .apiError(400, e.message) }
         catch { return .apiError(500, "\(error)") }
     }

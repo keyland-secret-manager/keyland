@@ -456,6 +456,46 @@ public enum SSHKey {
         return path
     }
 
+    /// 一把 key 的"已安装副本"（装机落点都查）：`~/.ssh/<name>`（私钥）、`~/.ssh/<name>.pub`、
+    /// iCloud 的 `keyland/ssh/<name>.pub`。**用内容哈希认亲**（SHA-256，和指纹同族）：
+    /// 只有和库里这份内容一致的才算"我们的副本" —— 用户自己改过的文件永远不碰。
+    public struct InstalledCopy: Sendable, Equatable {
+        public let path: String
+        public let kind: String   // 私钥 ~/.ssh / 公钥 ~/.ssh / 公钥 iCloud
+        public let matches: Bool  // 内容一致 = 我们的副本
+    }
+
+    public static func installedCopies(name: String, privatePEM: Data, publicLine: String,
+                                       home: String = NSHomeDirectory(),
+                                       cloudDir: URL? = nil) -> [InstalledCopy] {
+        var out: [InstalledCopy] = []
+        func add(_ path: String, _ kind: String, matches: Bool) {
+            guard FileManager.default.fileExists(atPath: path) else { return }
+            out.append(InstalledCopy(path: path, kind: kind, matches: matches))
+        }
+        let privPath = (home as NSString).appendingPathComponent(".ssh/\(name)")
+        if let data = try? Data(contentsOf: URL(fileURLWithPath: privPath)) {
+            add(privPath, "私钥 ~/.ssh", matches: sha256hex(data) == sha256hex(privatePEM))
+        }
+        let pubNorm = publicLine.trimmingCharacters(in: .whitespacesAndNewlines)
+        let pubPath = privPath + ".pub"
+        if let text = try? String(contentsOfFile: pubPath, encoding: .utf8) {
+            add(pubPath, "公钥 ~/.ssh",
+                matches: text.trimmingCharacters(in: .whitespacesAndNewlines) == pubNorm)
+        }
+        let cloudPath = (cloudDir ?? BackupStore.cloudDir())?
+            .appendingPathComponent("keyland/ssh/\(name).pub").path
+        if let cloudPath, let text = try? String(contentsOfFile: cloudPath, encoding: .utf8) {
+            add(cloudPath, "公钥 iCloud",
+                matches: text.trimmingCharacters(in: .whitespacesAndNewlines) == pubNorm)
+        }
+        return out
+    }
+
+    static func sha256hex(_ d: Data) -> String {
+        SHA256.hash(data: d).map { String(format: "%02x", $0) }.joined()
+    }
+
     /// OpenSSH 风格指纹：`SHA256:` + base64(sha256(blob))，去掉 padding（与 `ssh-keygen -lf` 一致）。
     public static func fingerprintSHA256(blob: Data) -> String {
         let digest = SHA256.hash(data: blob)

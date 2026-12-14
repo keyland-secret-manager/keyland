@@ -917,8 +917,29 @@ func dispatch() throws {
         guard let item = try vault.item(slug: projectSlug, name: name, kind: kind, environment: args.flag("env")) else {
             fail("\(projectSlug) 里没有 \(name)")
         }
+        // 删之前先认"装出去的副本"（内容哈希一致才算我们的）：--purge 才一起删，不然只报。
+        // 先认后删 —— 条目没了就再也对不了哈希。
+        var copies: [SSHKey.InstalledCopy] = []
+        if item.kind == .sshKey {
+            let value = try vault.reveal(item: item, actor: "cli:uid\(getuid())")
+            let parsed = try? SSHKey.parsePrivate(value)
+            let pub = (parsed?.publicKeyBlob.flatMap { SSHKey.publicKeyLine(blob: $0, comment: item.name) }) ?? ""
+            copies = SSHKey.installedCopies(name: item.name, privatePEM: value, publicLine: pub)
+        }
+        let mine = copies.filter { $0.matches }
+        for c in copies {
+            note("\(c.matches ? "副本" : "内容不一样（不碰）")：\(c.kind) \(c.path)")
+        }
         try vault.delete(item: item, actor: "cli:uid\(getuid())")
         out("删了 \(item.projectSlug)/\(item.kind.rawValue)/\(item.name)")
+        if !mine.isEmpty {
+            if args.bool("purge") {
+                for c in mine { try? FileManager.default.removeItem(atPath: c.path) }
+                out("副本也删了：\(mine.map { $0.path }.joined(separator: "、"))")
+            } else {
+                out("还有 \(mine.count) 份内容一致的副本在盘上；要一起删加 --purge")
+            }
+        }
 
     case "export":
         let sub = args.need(0, "export 子命令：ssh/public")

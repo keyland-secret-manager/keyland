@@ -205,7 +205,7 @@ public enum ManagePage {
             ${i.kind === 'ssh_key' ? `<button onclick="pub('${esc(i.name)}','${esc(i.environment)}')">复制公钥</button>
             <button onclick="install('${esc(i.name)}','${esc(i.environment)}')">装进 ~/.ssh</button>
             <button onclick="toIcloud('${esc(i.name)}','${esc(i.environment)}')">公钥进 iCloud</button>` : ''}
-            <button onclick="del('${esc(i.name)}','${esc(i.environment)}')">删</button>
+            <button onclick="del('${esc(i.name)}','${esc(i.environment)}','${esc(i.kind)}')">删</button>
           </td>
         </tr>`).join('') || '<tr><td colspan="5" class="muted">没有条目</td></tr>';
     } catch (e) { toast('读不到：' + e.message); }
@@ -291,11 +291,23 @@ public enum ManagePage {
     }
   }
 
-  async function del(name, env) {
-    if (!confirm(`删掉 ${name}？不可恢复（会进 item_history 供审计）。`)) return;
+  async function del(name, env, kind) {
+    // ssh：先列"装出去的副本"问要不要一起删（✓ = 内容哈希一致，✗ = 用户改过不碰）
+    let purge = false;
+    if (kind === 'ssh_key') {
+      try {
+        const { copies } = await api('POST', '/api/v1/ssh-keys/copies', { name, env });
+        if (copies.length) {
+          const list = copies.map(c => `  ${c.matches ? '✓' : '✗'} ${c.path}${c.matches ? '' : '（内容不一样，不碰）'}`).join('\n');
+          purge = confirm(`装出去的副本：\n${list}\n\n确定 = 条目和 ✓ 副本一起删；取消 = 只删条目`);
+        }
+      } catch (e) { /* 预览失败就走普通删 */ }
+    }
+    if (!confirm(`删掉 ${name} 的条目？${purge ? '（副本一起删）' : ''}不可恢复（旧值进 item_history 供审计）。`)) return;
     try {
-      await api('DELETE', '/api/v1/keys', { name, env });
-      toast('删了 ' + name); load();
+      const r = await api('DELETE', '/api/v1/keys', { name, env, purge });
+      toast('删了 ' + name + ((r.deletedCopies || []).length ? `，副本 ${r.deletedCopies.length} 份也删了` : ''));
+      load();
     } catch (e) { toast('没删掉：' + e.message); }
   }
 
