@@ -11,15 +11,15 @@ ssh_key  work     dev  id_work       SHA256:lveo0GsbzMAgM2N46TN7P8pMLxDzs08v4xF/
 token    work     dev  GITHUB_TOKEN  -                                                   25 B exp 2027-03-01 00:00:00  2026-12-10 08:55:17
 ```
 
-[![CI](https://img.shields.io/github/actions/workflow/status/mizuka-wu/keyland/ci.yml?label=tests)](https://github.com/mizuka-wu/keyland/actions/workflows/ci.yml)
+[![CI](https://img.shields.io/github/actions/workflow/status/keyland-secret-manager/keyland/ci.yml?label=tests)](https://github.com/keyland-secret-manager/keyland/actions/workflows/ci.yml)
 [![swift](https://img.shields.io/badge/swift-6.2_toolchain-F05138)](https://www.swift.org/download/)
 [![macos](https://img.shields.io/badge/macOS-14+-000000?logo=apple&logoColor=white)](docs/getting-started.md)
 [![license: MIT](https://img.shields.io/badge/license-MIT-4b8bbe)](LICENSE)
-[![docs](https://img.shields.io/badge/docs-在线文档站-2f6f4f)](https://mizuka-wu.github.io/keyland/)
+[![docs](https://img.shields.io/badge/docs-在线文档站-2f6f4f)](https://keyland-secret-manager.github.io/keyland/)
 
 ## 装
 
-[Releases](https://github.com/mizuka-wu/keyland/releases) 上就一个 `.app` —— CLI 就是它里面那份二进制：
+[Releases](https://github.com/keyland-secret-manager/keyland/releases) 上就一个 `.app` —— CLI 就是它里面那份二进制：
 
 ```zsh
 ditto -x -k Keyland-<版本>.app.zip ~/Applications
@@ -30,7 +30,7 @@ xattr -dr com.apple.quarantine ~/Applications/Keyland.app   # ad-hoc 签名、�
 源码构建也只要三行：
 
 ```zsh
-git clone https://github.com/mizuka-wu/keyland && cd keyland
+git clone https://github.com/keyland-secret-manager/keyland && cd keyland
 swift build -c release          # .build/release/keyland
 swift test                      # 全套约 80 s
 ```

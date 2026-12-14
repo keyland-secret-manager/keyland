@@ -35,7 +35,7 @@ public struct AgentRouter {
         }
     }
 
-    public static let version = "0.3.5"
+    public static let version = "0.3.6"
 
     public let vault: Vault
     public let bearer: String
@@ -130,6 +130,20 @@ public struct AgentRouter {
             return manageDelete(req)
         case ("GET", "/api/v1/formats"):
             return manageFormats()
+        case ("GET", "/api/v1/plugins"):
+            return managePlugins()
+        case ("POST", "/api/v1/plugins/install"):
+            return managePluginInstall(req)
+        case ("POST", "/api/v1/plugins/update"):
+            return managePluginUpdate()
+        case ("DELETE", "/api/v1/plugins"):
+            return managePluginRemove(req)
+        case ("GET", "/api/v1/marketplace"):
+            return manageMarketplace()
+        case ("POST", "/api/v1/marketplace"):
+            return manageMarketAdd(req)
+        case ("DELETE", "/api/v1/marketplace"):
+            return manageMarketRemove(req)
         default:
             break
         }
@@ -297,6 +311,130 @@ public struct AgentRouter {
         return .json(200, .object(["formats": .array(list.map {
             .object(["id": .string($0.id), "label": .string($0.label), "source": .string($0.source)])
         })]))
+    }
+
+    // MARK: - 插件与市场（照 Claude Code 的 marketplace 模式：市场 = 仓库 + marketplace.json）
+
+    private func managePlugins() -> HTTPResponse {
+        let plugins = Plugins.discover(paths: vault.paths)
+        return .json(200, .object(["plugins": .array(plugins.map { p in
+            var obj: [String: JSONValue] = [
+                "name": .string(p.manifest.name),
+                "label": .string(p.manifest.label),
+                "hooks": .array(p.manifest.hooks.keys.sorted().map { .string($0) }),
+                "formats": .array(p.manifest.formats.map { .string($0) }),
+                "usable": .bool(p.usable),
+                "problems": .array(p.problems.map { .string($0) }),
+                "hasRecord": .bool(PluginInstaller.readRecord(in: p.dir) != nil),
+            ]
+            if let rec = PluginInstaller.readRecord(in: p.dir) {
+                obj["source"] = .string(rec.source)
+                if let m = rec.market { obj["market"] = .string(m) }
+            }
+            return .object(obj)
+        })]))
+    }
+
+    private func managePluginInstall(_ req: HTTPRequest) -> HTTPResponse {
+        guard let body = try? JSON.parse(req.body) else { return .apiError(400, "要 JSON body") }
+        let force = body["force"]?.boolValue ?? false
+        do {
+            // 两种点法：市场里的名字（可选指定市场），或直接给 source（zip / 目录基址 / 本地）
+            let source: String
+            var market: String? = body["market"]?.stringValue
+            var pluginName: String? = body["name"]?.stringValue
+            if let s = body["source"]?.stringValue, !s.isEmpty {
+                source = s
+            } else if let name = pluginName, !name.isEmpty {
+                let hit = try Markets.find(name, vault: vault)
+                source = hit.source
+                market = hit.plugin.marketID
+                pluginName = hit.plugin.name
+            } else {
+                return .apiError(400, "要 name（市场里的插件名）或 source（zip / 目录基址）")
+            }
+            let plugin = try PluginInstaller.install(from: source, paths: vault.paths,
+                                                     force: force, pluginName: pluginName, market: market)
+            return .json(201, .object([
+                "name": .string(plugin.manifest.name),
+                "label": .string(plugin.manifest.label),
+                "hooks": .array(plugin.manifest.hooks.keys.sorted().map { .string($0) }),
+                "source": .string(source),
+            ]))
+        } catch let e as KeylandError { return .apiError(400, e.message) }
+        catch { return .apiError(500, "\(error)") }
+    }
+
+    private func managePluginUpdate() -> HTTPResponse {
+        do {
+            let results = try PluginInstaller.update(paths: vault.paths)
+            return .json(200, .object(["results": .array(results.map {
+                .object(["name": .string($0.name), "updated": .bool($0.updated), "note": .string($0.note)])
+            })]))
+        } catch { return .apiError(500, "\(error)") }
+    }
+
+    private func managePluginRemove(_ req: HTTPRequest) -> HTTPResponse {
+        guard let body = try? JSON.parse(req.body),
+              let name = body["name"]?.stringValue, !name.isEmpty else {
+            return .apiError(400, "要 name")
+        }
+        do {
+            try PluginInstaller.remove(named: name, paths: vault.paths)
+            return .json(200, .object(["removed": .string(name)]))
+        } catch let e as KeylandError { return .apiError(400, e.message) }
+        catch { return .apiError(500, "\(error)") }
+    }
+
+    private func manageMarketplace() -> HTTPResponse {
+        let (markets, errors) = Markets.list(vault)
+        let installed = Set(Plugins.discover(paths: vault.paths).map { $0.manifest.name })
+        return .json(200, .object([
+            "markets": .array(markets.map { m in
+                .object([
+                    "id": .string(m.id),
+                    "name": .string(m.name),
+                    "description": .string(m.description),
+                    "plugins": .array(m.plugins.map { p in
+                        .object([
+                            "name": .string(p.name),
+                            "description": .string(p.description),
+                            "category": .string(p.category),
+                            "version": p.version.map { .string($0) } ?? .null,
+                            "installed": .bool(installed.contains(p.name)),
+                        ])
+                    }),
+                ])
+            }),
+            "errors": .array(errors.map { .string($0) }),
+        ]))
+    }
+
+    private func manageMarketAdd(_ req: HTTPRequest) -> HTTPResponse {
+        guard let body = try? JSON.parse(req.body),
+              let market = body["market"]?.stringValue, !market.isEmpty else {
+            return .apiError(400, "要 market（owner/repo 或 URL）")
+        }
+        do {
+            // 先验一遍拉得到 marketplace.json，再进清单（不收瞎写的地址）
+            let m = try Markets.fetch(market)
+            try Markets.add(market, vault: vault)
+            return .json(201, .object(["id": .string(m.id), "name": .string(m.name),
+                                       "plugins": .int(m.plugins.count)]))
+        } catch let e as KeylandError { return .apiError(400, e.message) }
+        catch { return .apiError(500, "\(error)") }
+    }
+
+    private func manageMarketRemove(_ req: HTTPRequest) -> HTTPResponse {
+        guard let body = try? JSON.parse(req.body),
+              let market = body["market"]?.stringValue, !market.isEmpty else {
+            return .apiError(400, "要 market")
+        }
+        do {
+            try Markets.remove(market, vault: vault)
+            return .json(200, .object(["removed": .string(market)]))
+        } catch let e as KeylandError { return .apiError(400, e.message) }
+        catch { return .apiError(500, "\(error)") }
     }
 
     private func manageDelete(_ req: HTTPRequest) -> HTTPResponse {

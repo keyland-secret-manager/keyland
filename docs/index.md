@@ -20,7 +20,7 @@ hero:
       link: /security-model
     - theme: alt
       text: 源码（MIT）
-      link: https://github.com/mizuka-wu/keyland
+      link: https://github.com/keyland-secret-manager/keyland
 features:
   - title: agent 协议面
     details: 'ssh.sock 上说 OpenSSH agent 协议，ssh / git / IDE 直接连。签名在进程内做，私钥不写盘。'

@@ -4,7 +4,7 @@
 
 ## 装
 
-[Releases](https://github.com/mizuka-wu/keyland/releases) 上就一个 `.app`，CLI 是它里面那份二进制：
+[Releases](https://github.com/keyland-secret-manager/keyland/releases) 上就一个 `.app`，CLI 是它里面那份二进制：
 
 ```zsh
 mkdir -p ~/Applications && ditto -x -k Keyland-<版本>.app.zip ~/Applications
@@ -15,10 +15,10 @@ xattr -dr com.apple.quarantine ~/Applications/Keyland.app   # ad-hoc 签名、�
 源码构建：
 
 ```zsh
-git clone https://github.com/mizuka-wu/keyland && cd keyland
+git clone https://github.com/keyland-secret-manager/keyland && cd keyland
 swift build -c release
 mkdir -p ~/bin && cp .build/release/keyland ~/bin/keyland
-keyland version                    # keyland 0.3.5 (schema 1)
+keyland version                    # keyland 0.3.6 (schema 1)
 ```
 
 macOS 14+，没有 brew formula。没签名没公证 ⇒ 每次重新编译钥匙串都会重新弹一次授权（[security-model.md](security-model.md) 的「编译与签名」有处置办法）。

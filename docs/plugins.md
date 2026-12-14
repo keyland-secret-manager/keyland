@@ -20,7 +20,7 @@
   "name": "github",
   "label": "GitHub PAT",
   "formats": ["github-pat", "github-fine"],
-  "hooks": { "install": "install.sh", "health": "health.sh" },
+  "hooks": { "install": "install.sh", "health": "health.sh", "generate": "gen.sh" },
   "needs_value": ["health"],
   "timeout": 20
 }
@@ -31,7 +31,7 @@
 | `name` | 是 | 小写字母/数字/`._-`，≤32；必须和目录名一致 |
 | `label` | 否 | 给人看的名字 |
 | `formats` | 否 | 管哪些 token 种类（`keyland gen ls` 的 id）；不写 = 不挑 |
-| `hooks` | 是 | `install` / `health` 至少一个；值是插件目录内的相对路径 |
+| `hooks` | 是 | `install` / `health` / `generate` 至少一个；值是插件目录内的相对路径 |
 | `needs_value` | 否 | 哪些钩子要明文。声明了才可能给，还要人显式 `--with-value` |
 | `timeout` | 否 | 秒，1–300，默认 20 |
 
@@ -81,14 +81,52 @@
 
 `ok` 不打扰人；`warn`/`error` 走通知（命令行 = 打印），去重键 = 插件 + 条目 + 档位 + detail（detail 变了会再提醒）。**每个条目调一次**（`item` 里只有元数据：名字/种类/提示/到期，相不相关你自己判）。
 
+### generate → 生成方案
+
+```json
+{"value": "ghp_…"}
+```
+
+自定义 token 的生成方案（造 token 的下拉里多一种）。**内置能造的优先**（`hex32` 那类），插件只管自己的 `formats`；页面/CLI 都按 `format` 找到它。
+
 ## 命令
 
 | 命令 | 干什么 |
 |---|---|
 | `keyland plugin ls` / `check [NAME]` | 装了哪些、能不能跑 / 逐条验 manifest 与脚本 |
+| `keyland plugin install NAME\|SOURCE [--market M] [--force]` | 装：市场里的名字、zip URL、目录基址或本地目录；留装机记录（回源更新用） |
+| `keyland plugin rm NAME` | 卸载（删整个插件目录） |
+| `keyland plugin update` | 回源更新：内容哈希变了才换；手动放的（没记录）只报不动 |
+| `keyland plugin init NAME [--label L]` | 模版脚手架：plugin.json + 三个钩子 + README |
+| `keyland plugin marketplace add\|rm\|ls OWNER/REPO` | 市场清单（存库 meta；add 先验拉得到 marketplace.json） |
+| `keyland plugin market` | 浏览所有市场里的插件（网页的市场区能一键装） |
 | `keyland plugin steps [NAME] [--format F] [--with-value]` | 申请/续期步骤；`rotate` 撞到 provider 种类走的就是它 |
 | `keyland plugin health [--name N] [--notify] [--with-value]` | 跑健康检查（不给 `--name` 就整库） |
 | `keyland plugin call NAME HOOK [--name N] [--with-value]` | 直接调一个钩子，响应原样打出来（调试用） |
+
+## 市场（照 Claude Code 的 marketplace 模式）
+
+**市场 = 一个 GitHub 仓库**：仓库里 `.claude-plugin/marketplace.json`（根目录 `marketplace.json` 也认）列出插件 —— 名字、描述、来源：
+
+```json
+{
+  "name": "my market",
+  "plugins": [
+    { "name": "hello-keyland", "description": "…", "source": "./marketplace/plugins/hello-keyland" },
+    { "name": "other", "source": { "github": "owner/repo" } }
+  ]
+}
+```
+
+`source` 三种写法：市场仓库内的**相对路径**、`github:owner/repo[/path]`（或 `{"github":"…"}`）、URL（目录基址 `/` 结尾或 `.zip`）。`npm:` / `git+` **暂不支持**（明说，不装错）。
+
+```sh
+keyland plugin marketplace add owner/repo   # 把市场加进自己的清单
+keyland plugin market                        # 浏览；网页的市场区一键装
+keyland plugin install hello-keyland         # 按名字装（跨市场找第一个命中）
+```
+
+装的插件留一份 `keyland-install.json`（来源 + 内容哈希）：`keyland plugin update` 或网页「检查更新」回源对比，**变了才换**。官方市场就是本仓库（`keyland-secret-manager/keyland`）；那份 `.claude-plugin/marketplace.json` 兼容 Claude Code —— 同一个仓库两边都能当市场用。
 
 ## 一个能跑的例子
 

@@ -8,7 +8,7 @@ final class UpdateCheckTests: XCTestCase {
                          url: String? = nil) -> JSONValue {
         .object([
             "tag_name": .string(tag),
-            "html_url": .string(url ?? "https://github.com/mizuka-wu/keyland/releases/tag/\(tag)"),
+            "html_url": .string(url ?? "https://github.com/keyland-secret-manager/keyland/releases/tag/\(tag)"),
             "prerelease": .bool(prerelease),
             "draft": .bool(draft),
         ])

@@ -1,0 +1,8 @@
+{
+  "name": "hello-keyland",
+  "label": "hello-keyland（模版）",
+  "formats": ["hello-token"],
+  "hooks": { "install": "install.sh", "health": "health.sh", "generate": "gen.sh" },
+  "needs_value": [],
+  "timeout": 20
+}

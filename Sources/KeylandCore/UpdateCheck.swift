@@ -98,7 +98,7 @@ public enum UpdateCheck {
     }
 
     /// 拉 GitHub 的 releases（只读公开列表，10 秒超时）。
-    public static func fetch(owner: String = "mizuka-wu", repo: String = "keyland") throws -> JSONValue {
+    public static func fetch(owner: String = "keyland-secret-manager", repo: String = "keyland") throws -> JSONValue {
         guard let url = URL(string: "https://api.github.com/repos/\(owner)/\(repo)/releases?per_page=20") else {
             throw KeylandError("拼不出更新检查的地址（\(owner)/\(repo)）")
         }

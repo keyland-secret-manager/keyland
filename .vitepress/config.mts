@@ -3,7 +3,7 @@ import { defineConfig } from 'vitepress'
 // VitePress 的工程根就是仓库根,源文件在 docs/ —— 站点跟代码同一个 commit,不复制第二份。
 // Pages 项目站的 base 是 /keyland/;本地想换个前面试 KEYLAND_DOCS_BASE。
 const base = process.env.KEYLAND_DOCS_BASE ?? '/keyland/'
-const repo = 'https://github.com/mizuka-wu/keyland'
+const repo = 'https://github.com/keyland-secret-manager/keyland'
 
 // docs/ 是扁平的,页面就挂在站点根上(/getting-started.html)。文档页之间写相对链接
 // (`backup.md`),这样在 GitHub 上读也跳得动,VitePress 重写成的还是同一个相对位置。

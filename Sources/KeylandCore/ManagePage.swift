@@ -82,6 +82,27 @@ public enum ManagePage {
   <button type="button" onclick="hide('token-form')">收起</button>
 </form>
 
+<div class="toolbar" style="margin-top:1.4rem">
+  <strong>插件</strong>
+  <button onclick="updatePlugins()">检查更新</button>
+  <input id="plugin-source" placeholder="从源装：zip URL / 目录基址 / 本地路径" size="36">
+  <button onclick="installFromSource()">装</button>
+</div>
+<table>
+  <thead><tr><th>插件</th><th>钩子</th><th>来源</th><th>状态</th><th></th></tr></thead>
+  <tbody id="plugins-rows"></tbody>
+</table>
+
+<div class="toolbar" style="margin-top:1.4rem">
+  <strong>市场</strong>
+  <input id="market-add" placeholder="添加市场：owner/repo（Claude Code 同款 marketplace.json）" size="42">
+  <button onclick="addMarket()">添加</button>
+</div>
+<table>
+  <thead><tr><th>插件</th><th>市场</th><th>说明</th><th></th></tr></thead>
+  <tbody id="market-rows"></tbody>
+</table>
+
 <div id="made"></div>
 <table>
   <thead><tr><th>名字</th><th>种类</th><th>项目 / 环境</th><th>提示</th><th></th></tr></thead>
@@ -245,6 +266,83 @@ public enum ManagePage {
     } catch (e) { toast('没删掉：' + e.message); }
   }
 
+  // ---- 插件与市场（照 Claude Code 的 marketplace 模式：市场 = 仓库 + marketplace.json）----
+  async function loadPlugins() {
+    try {
+      const { plugins } = await api('GET', '/api/v1/plugins');
+      document.getElementById('plugins-rows').innerHTML = plugins.map(p => `
+        <tr>
+          <td>${esc(p.name)}</td>
+          <td class="hint">${esc((p.hooks || []).join('/'))}</td>
+          <td class="muted">${p.hasRecord ? esc(p.market || p.source || '') : '手动放的'}</td>
+          <td class="hint">${p.usable ? '' : esc((p.problems || []).join('；'))}</td>
+          <td class="row-actions"><button onclick="removePlugin('${esc(p.name)}')">卸载</button></td>
+        </tr>`).join('') || '<tr><td colspan="5" class="muted">没装插件</td></tr>';
+    } catch (e) { toast('插件读不到：' + e.message); }
+  }
+
+  async function loadMarket() {
+    try {
+      const { markets, errors } = await api('GET', '/api/v1/marketplace');
+      document.getElementById('market-rows').innerHTML = markets.map(m =>
+        (m.plugins || []).map(p => `
+          <tr>
+            <td>${esc(p.name)}</td>
+            <td class="muted">${esc(m.name)}</td>
+            <td class="hint">${esc(p.description)}</td>
+            <td class="row-actions">${p.installed
+              ? '<span class="hint">已装</span>'
+              : `<button onclick="installPlugin('${esc(p.name)}','${esc(m.id)}')">安装</button>`}</td>
+          </tr>`).join('')).join('') || '<tr><td colspan="4" class="muted">市场里没有插件</td></tr>';
+      if (errors && errors.length) toast('有市场拉不到：' + errors.join('；'));
+    } catch (e) { toast('市场读不到：' + e.message); }
+  }
+
+  async function installPlugin(name, market) {
+    try {
+      const r = await api('POST', '/api/v1/plugins/install', { name, market });
+      toast('装好了：' + r.name); loadPlugins(); loadMarket();
+    } catch (e) { toast('没装上：' + e.message); }
+  }
+
+  async function installFromSource() {
+    const s = document.getElementById('plugin-source').value.trim();
+    if (!s) return;
+    try {
+      const r = await api('POST', '/api/v1/plugins/install', { source: s });
+      toast('装好了：' + r.name); loadPlugins();
+    } catch (e) { toast('没装上：' + e.message); }
+  }
+
+  async function removePlugin(name) {
+    if (!confirm(`卸载插件 ${name}？`)) return;
+    try {
+      await api('DELETE', '/api/v1/plugins', { name });
+      toast('卸了 ' + name); loadPlugins(); loadMarket();
+    } catch (e) { toast('没卸掉：' + e.message); }
+  }
+
+  async function updatePlugins() {
+    try {
+      const { results } = await api('POST', '/api/v1/plugins/update');
+      toast(results.map(r => r.name + '：' + r.note).join('；') || '没有可更新的');
+      loadPlugins();
+    } catch (e) { toast('更新失败：' + e.message); }
+  }
+
+  async function addMarket() {
+    const m = document.getElementById('market-add').value.trim();
+    if (!m) return;
+    try {
+      const r = await api('POST', '/api/v1/marketplace', { market: m });
+      toast(`加了市场：${r.name}（${r.plugins} 个插件）`);
+      document.getElementById('market-add').value = '';
+      loadMarket();
+    } catch (e) { toast('没加上：' + e.message); }
+  }
+
+  loadPlugins();
+  loadMarket();
   document.getElementById('q').addEventListener('input', load);
   loadFormats();
   load();

@@ -1,6 +1,6 @@
 # 报漏洞
 
-**别开公开 issue。** 用 GitHub 的私密漏洞报告:<https://github.com/mizuka-wu/keyland/security/advisories/new>。
+**别开公开 issue。** 用 GitHub 的私密漏洞报告:<https://github.com/keyland-secret-manager/keyland/security/advisories/new>。
 
 值得报的:
 

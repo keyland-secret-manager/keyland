@@ -1875,8 +1875,87 @@ func dispatch() throws {
                                                               value: value)
             out(raw.trimmingCharacters(in: .whitespacesAndNewlines))
 
+        case "install":
+            // 装插件：市场里的名字（--market OWNER/REPO 指定市场）、zip URL、目录基址或本地目录。
+            let what = Array(args.positional.dropFirst()).first ?? { fail("要插件名或来源（zip / 目录 / URL）") }()
+            let vault = openVault()
+            do {
+                let source: String
+                var market: String? = args.flag("market")
+                var pluginName: String?
+                if what.hasPrefix("http") || what.hasPrefix("/") || what.hasPrefix(".") || what.hasSuffix(".zip") {
+                    source = what
+                } else {
+                    let hit = try Markets.find(what, vault: vault)
+                    source = hit.source
+                    market = hit.plugin.marketID
+                    pluginName = hit.plugin.name
+                }
+                let p = try PluginInstaller.install(from: source, paths: paths,
+                                                    force: args.bool("force"),
+                                                    pluginName: pluginName, market: market)
+                out("装好了：\(p.manifest.name)（\(p.dir.path)）")
+                for problem in p.problems { note("注意：\(problem)") }
+            } catch let e as KeylandError { fail(e.message) }
+
+        case "rm":
+            // 卸载插件（`plugin rm`，别和条目的 `rm` 混）
+            let name = Array(args.positional.dropFirst()).first ?? { fail("要插件名（keyland plugin ls）") }()
+            do { try PluginInstaller.remove(named: name, paths: paths); out("卸了：\(name)") }
+            catch let e as KeylandError { fail(e.message) }
+
+        case "update":
+            // 回源更新：有装机记录的逐个对比内容哈希，变了就换（网页"检查更新"同款）
+            do {
+                let results = try PluginInstaller.update(paths: paths)
+                if results.isEmpty { out("没有带装机记录的插件可更新"); break }
+                for r in results { out("\(r.name)：\(r.note)") }
+            } catch let e as KeylandError { fail(e.message) }
+
+        case "init":
+            // 模版脚手架：plugin.json + install/health/gen 三个钩子 + README
+            let name = Array(args.positional.dropFirst()).first ?? { fail("要插件名：keyland plugin init my-plugin") }()
+            do {
+                let dir = try PluginInstaller.scaffold(name: name, label: args.flag("label"))
+                out("模版建好了：\(dir.path)")
+                out("  改完验一遍：keyland plugin check \(name)")
+            } catch let e as KeylandError { fail(e.message) }
+
+        case "marketplace":
+            // 市场清单（照 Claude Code 的 marketplace 模式）：add OWNER/REPO | rm | ls
+            let msub = Array(args.positional.dropFirst()).first ?? "ls"
+            let vault = openVault()
+            do {
+                switch msub {
+                case "add":
+                    let id = Array(args.positional.dropFirst(2)).first ?? { fail("要 owner/repo 或 URL") }()
+                    let m = try Markets.fetch(id)   // 先验拉得到 marketplace.json，再进清单
+                    try Markets.add(id, vault: vault)
+                    out("加了市场：\(m.name)（\(m.id)，\(m.plugins.count) 个插件）")
+                case "rm":
+                    let id = Array(args.positional.dropFirst(2)).first ?? { fail("要 owner/repo 或 URL") }()
+                    try Markets.remove(id, vault: vault)
+                    out("移除了市场：\(id)")
+                default:
+                    for id in Markets.registry(vault) { out(id) }
+                }
+            } catch let e as KeylandError { fail(e.message) }
+
+        case "market":
+            // 浏览所有市场里的插件
+            let vault = openVault()
+            let (markets, errors) = Markets.list(vault)
+            var rows = [["NAME", "MARKET", "分类", "说明"]]
+            for m in markets {
+                for p in m.plugins {
+                    rows.append([p.name, m.id, p.category.isEmpty ? "-" : p.category,
+                                 String(p.description.prefix(40))])
+                }
+            }
+            if rows.count == 1 { out("市场里没有插件") } else { out(columnar(rows)) }
+            for e in errors { note(e) }
         default:
-            fail("plugin 子命令不认识：\(sub)（ls / check / steps / health / call）")
+            fail("plugin 子命令不认识：\(sub)（ls / check / steps / health / call / install / rm / update / init / marketplace / market）")
         }
 
     case "config":
