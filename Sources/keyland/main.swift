@@ -1916,6 +1916,17 @@ func dispatch() throws {
             try fm.createSymbolicLink(atPath: dest, withDestinationPath: me)
             out("软链好了：\(dest) → \(me)")
         }
+        // 链完还得敲得出来：目录不在 PATH 里，软链存在也白搭（实测有人装完就 `command not found`）
+        let dir = (dest as NSString).deletingLastPathComponent
+        let onPath = (ProcessInfo.processInfo.environment["PATH"] ?? "")
+            .split(separator: ":")
+            .map { NSString(string: String($0)).expandingTildeInPath }
+            .contains { NSString(string: $0).standardizingPath == NSString(string: dir).standardizingPath }
+        if !onPath {
+            note("\(dir) 不在 PATH 里，`keyland` 还敲不出来 —— 二选一：")
+            note("  加进 shell 配置：echo 'export PATH=\"\(dir):$PATH\"' >> ~/.zshrc")
+            note("  或换个 PATH 里的目录：keyland link /usr/local/bin/keyland")
+        }
 
     case "ui":
         let sub = args.positional.first ?? "dump"
