@@ -36,6 +36,8 @@ final class MenuBarController: NSObject, NSMenuDelegate, NSSearchFieldDelegate, 
     /// 分享面板得留引用：出作用域就释放，面板一闪就没了。
     private var sharePicker: NSSharingServicePicker?
     private let search = MenuSearchField()
+    /// 搜索框的容器：NSMenu 里的自定义 view 贴死菜单边，两侧各留 12pt 得自己做。
+    private let searchWrap = NSView(frame: NSRect(x: 0, y: 0, width: 240, height: 28))
     private var query: String?
     private var lastPort: UInt16 = 0
     /// 环境性的提示（比如"这台跑不了通知"），摆在页脚下面、灰着不能点。
@@ -97,7 +99,8 @@ final class MenuBarController: NSObject, NSMenuDelegate, NSSearchFieldDelegate, 
         refreshNotifyStatus()   // 预问一次，免得第一次打开时那一行是空的
         statusItem = item
 
-        search.frame = NSRect(x: 0, y: 0, width: 240, height: 22)
+        search.frame = NSRect(x: 12, y: 3, width: 216, height: 22)
+        searchWrap.addSubview(search)
         search.placeholderString = "搜索条目"
         search.focusRingType = .none
         search.delegate = self
@@ -140,7 +143,7 @@ final class MenuBarController: NSObject, NSMenuDelegate, NSSearchFieldDelegate, 
     func menuDump() -> String {
         guard let menu = statusItem?.menu else { return "(还没有菜单)" }
         var lines: [String] = ["状态格 图标：\(statusIconSource)"]
-        lines.append("搜索框 \(Int(search.frame.width))pt（fitSearchWidth 按最宽行估的）")
+        lines.append("搜索框 \(Int(searchWrap.frame.width))pt（fitSearchWidth 按最宽行估的）")
         for it in menu.items {
             if it.isSeparatorItem { lines.append("  --"); continue }
             var marks: [String] = []
@@ -236,7 +239,7 @@ final class MenuBarController: NSObject, NSMenuDelegate, NSSearchFieldDelegate, 
         menu.removeAllItems()
         lastPort = service.boundPort
 
-        menu.addItem(viewItem(search))
+        menu.addItem(viewItem(searchWrap))
         menu.addItem(.separator())
 
         // 读库必须排在 agent 的串行队列上：Vault 不加锁（§6.2）
@@ -294,7 +297,6 @@ final class MenuBarController: NSObject, NSMenuDelegate, NSSearchFieldDelegate, 
 
         menu.addItem(item("新建 SSH 密钥…", #selector(newSSHKey(_:))))
         menu.addItem(item("管理页面…", #selector(openManagePage(_:))))
-        menu.addItem(item("复制 API token", #selector(copyBearer(_:))))
         menu.addItem(item("打开数据目录", #selector(openDataDir(_:))))
         // 有新版就多一行（点了就地装好并重启）；「停用菜单栏」是这个菜单里唯一管自己的开关
         if let up = updateRow() { menu.addItem(.separator()); menu.addItem(up) }
@@ -317,7 +319,9 @@ final class MenuBarController: NSObject, NSMenuDelegate, NSSearchFieldDelegate, 
             } else { continue }
             w = max(w, width + 48)   // 菜单项两边的留白
         }
-        search.frame = NSRect(x: 0, y: 0, width: w.rounded(.up), height: 22)
+        let total = w.rounded(.up)
+        searchWrap.frame = NSRect(x: 0, y: 0, width: total, height: 28)
+        search.frame = NSRect(x: 12, y: 3, width: total - 24, height: 22)
     }
 
     private func viewItem(_ view: NSView) -> NSMenuItem {
@@ -406,16 +410,6 @@ final class MenuBarController: NSObject, NSMenuDelegate, NSSearchFieldDelegate, 
         }
     }
 
-    /// 兼容面要用的 bearer。和 `keyland token` 一样是"本机用户本来就看得见"的东西，不另记审计。
-    @objc private func copyBearer(_ sender: NSMenuItem) {
-        let outcome: Result<String, Error> = service.onWork {
-            do { return .success(try vault.ensureAPIBearer()) } catch { return .failure(error) }
-        }
-        switch outcome {
-        case .failure(let e): complain("API token：\(e)")
-        case .success(let t): publish(Data(t.utf8), label: "API token")
-        }
-    }
 
     @objc private func openDataDir(_ sender: NSMenuItem) {
         NSWorkspace.shared.open(dataDir)
