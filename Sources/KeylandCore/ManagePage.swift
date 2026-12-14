@@ -3,10 +3,10 @@ import Foundation
 /// `GET /manage` 出的管理页。内嵌在二进制里（没有静态目录这回事），打开时带 `#token=…`
 /// （`keyland ui page` 会拼好）—— token 只活在 fragment 与 sessionStorage，不进 localStorage。
 ///
-/// 页面是主界面（用户原话："搞个网页就是因为走命令麻烦"）：造 ssh key 选类型/过期，
-/// 造 token 选**生成方案**（下拉来自 `/api/v1/formats`：内置 + 插件的 `generate` 钩子）与过期，
-/// 项目/环境收进"位置"折叠（默认 default/dev）。剪贴板写入**必有兜底**（浏览器权限/兼容都可能
-/// 拦）：clipboard API → execCommand → 显示出来手选。值的出口只有创建那一次。
+/// 页面两个 tab（用户定的形状）：**管理** = 条目（列表/搜索/造 SSH/造 token/删），
+/// **插件** = 已装插件 + 市场。市场就一个**可自定义的地址**（owner/repo 或 URL，缺省官方市场），
+/// 市场 = 仓库里的 `.claude-plugin/marketplace.json`（Claude Code 模式）。剪贴板三层兜底：
+/// clipboard API → execCommand → 值显示出来手选（值丢失不可接受）。
 public enum ManagePage {
     public static let html = """
 <!doctype html>
@@ -19,6 +19,9 @@ public enum ManagePage {
   h1 { font-size: 1.3rem; } h1 small { color: gray; font-weight: normal; }
   input, select, button { font: inherit; padding: .35rem .6rem; border-radius: 8px; border: 1px solid gray; background: transparent; color: inherit; }
   button { cursor: pointer; } button:hover { border-color: currentColor; }
+  .tabs { display: flex; gap: .4rem; margin: 1rem 0 0; border-bottom: 1px solid color-mix(in srgb, gray 40%, transparent); }
+  .tabs button { border: none; border-bottom: 2px solid transparent; border-radius: 8px 8px 0 0; color: gray; }
+  .tabs button.active { color: inherit; border-bottom-color: currentColor; }
   table { border-collapse: collapse; width: 100%; margin-top: 1rem; }
   th, td { text-align: left; padding: .45rem .6rem; border-bottom: 1px solid color-mix(in srgb, gray 35%, transparent); }
   th { color: gray; font-weight: 600; font-size: .8rem; }
@@ -37,83 +40,102 @@ public enum ManagePage {
   .value-out { width: 100%; font-family: ui-monospace, monospace; }
 </style>
 <h1>keyland 管理 <small id="who"></small></h1>
-<p class="muted">造密钥（选类型）/ 造 token（选生成方案）/ 装进 <code>~/.ssh</code> / 删条目。存量条目的<strong>值</strong>不在这页上 —— 复制值用菜单栏或 <code>keyland get</code>。</p>
-<div class="toolbar">
-  <input id="q" placeholder="过滤名字 / 项目 / 提示" size="24">
-  <button onclick="show('ssh-form')">＋ SSH 密钥</button>
-  <button onclick="show('token-form')">＋ Token</button>
-  <button onclick="load()">刷新</button>
+
+<div class="tabs">
+  <button id="tabbtn-manage" class="active" onclick="showTab('manage')">管理</button>
+  <button id="tabbtn-plugins" onclick="showTab('plugins')">插件</button>
 </div>
 
-<form class="card" id="ssh-form" hidden onsubmit="return askSsh(event)">
-  <label>名字 <input id="ssh-name" placeholder="id_github" required></label>
-  <label>类型
-    <select id="ssh-type">
-      <option value="ed25519" selected>ed25519（默认）</option>
-      <option value="ecdsa-p256">ecdsa-p256</option>
-      <option value="rsa-2048">rsa-2048</option>
-      <option value="rsa-3072">rsa-3072</option>
-      <option value="rsa-4096">rsa-4096</option>
-    </select>
-  </label>
-  <label>过期（可空）<input type="date" id="ssh-expires"></label>
-  <label>注释 <input id="ssh-comment" placeholder="keyland 名字（可空）" size="18"></label>
-  <label><span>造完顺手装进 ~/.ssh</span> <input type="checkbox" id="ssh-install" checked></label>
-  <details><summary>位置（项目 / 环境，默认 default / dev）</summary>
-    <label>项目 <input id="ssh-project" value="default" size="10"></label>
-    <label>环境 <input id="ssh-env" value="dev" size="8"></label>
-  </details>
-  <button type="submit">造一把</button>
-  <button type="button" onclick="hide('ssh-form')">收起</button>
-</form>
+<div id="tab-manage">
+  <div class="toolbar">
+    <input id="q" placeholder="过滤名字 / 项目 / 提示" size="24">
+    <button onclick="show('ssh-form')">＋ SSH 密钥</button>
+    <button onclick="show('token-form')">＋ Token</button>
+    <button onclick="load()">刷新</button>
+  </div>
 
-<form class="card" id="token-form" hidden onsubmit="return askToken(event)">
-  <label>名字 <input id="tok-name" placeholder="GITHUB_TOKEN" required></label>
-  <label>生成方案
-    <select id="tok-format"><option value="hex32">hex32（默认）</option></select>
-    <span class="hint" id="fmt-note">内置几种 + 插件的 generate 钩子</span>
-  </label>
-  <label>过期（可空）<input type="date" id="tok-expires"></label>
-  <details><summary>位置（项目 / 环境，默认 default / dev）</summary>
-    <label>项目 <input id="tok-project" value="default" size="10"></label>
-    <label>环境 <input id="tok-env" value="dev" size="8"></label>
-  </details>
-  <button type="submit">造</button>
-  <button type="button" onclick="hide('token-form')">收起</button>
-</form>
+  <form class="card" id="ssh-form" hidden onsubmit="return askSsh(event)">
+    <label>名字 <input id="ssh-name" placeholder="id_github" required></label>
+    <label>类型
+      <select id="ssh-type">
+        <option value="ed25519" selected>ed25519（默认）</option>
+        <option value="ecdsa-p256">ecdsa-p256</option>
+        <option value="rsa-2048">rsa-2048</option>
+        <option value="rsa-3072">rsa-3072</option>
+        <option value="rsa-4096">rsa-4096</option>
+      </select>
+    </label>
+    <label>过期（可空）<input type="date" id="ssh-expires"></label>
+    <label>注释 <input id="ssh-comment" placeholder="keyland 名字（可空）" size="18"></label>
+    <label><span>造完顺手装进 ~/.ssh</span> <input type="checkbox" id="ssh-install" checked></label>
+    <label><span>公钥放 iCloud（keyland/ssh/）</span> <input type="checkbox" id="ssh-icloud"></label>
+    <details><summary>位置（项目 / 环境，默认 default / dev）</summary>
+      <label>项目 <input id="ssh-project" value="default" size="10"></label>
+      <label>环境 <input id="ssh-env" value="dev" size="8"></label>
+    </details>
+    <button type="submit">造一把</button>
+    <button type="button" onclick="hide('ssh-form')">收起</button>
+  </form>
 
-<div class="toolbar" style="margin-top:1.4rem">
-  <strong>插件</strong>
-  <button onclick="updatePlugins()">检查更新</button>
-  <input id="plugin-source" placeholder="从源装：zip URL / 目录基址 / 本地路径" size="36">
-  <button onclick="installFromSource()">装</button>
+  <form class="card" id="token-form" hidden onsubmit="return askToken(event)">
+    <label>名字 <input id="tok-name" placeholder="GITHUB_TOKEN" required></label>
+    <label>生成方案
+      <select id="tok-format"><option value="hex32">hex32（默认）</option></select>
+      <span class="hint" id="fmt-note">内置几种 + 插件的 generate 钩子</span>
+    </label>
+    <label>过期（可空）<input type="date" id="tok-expires"></label>
+    <details><summary>位置（项目 / 环境，默认 default / dev）</summary>
+      <label>项目 <input id="tok-project" value="default" size="10"></label>
+      <label>环境 <input id="tok-env" value="dev" size="8"></label>
+    </details>
+    <button type="submit">造</button>
+    <button type="button" onclick="hide('token-form')">收起</button>
+  </form>
+
+  <div id="made"></div>
+  <table>
+    <thead><tr><th>名字</th><th>种类</th><th>项目 / 环境</th><th>提示</th><th></th></tr></thead>
+    <tbody id="rows"></tbody>
+  </table>
 </div>
-<table>
-  <thead><tr><th>插件</th><th>钩子</th><th>来源</th><th>状态</th><th></th></tr></thead>
-  <tbody id="plugins-rows"></tbody>
-</table>
 
-<div class="toolbar" style="margin-top:1.4rem">
-  <strong>市场</strong>
-  <input id="market-add" placeholder="添加市场：owner/repo（Claude Code 同款 marketplace.json）" size="42">
-  <button onclick="addMarket()">添加</button>
+<div id="tab-plugins" hidden>
+  <div class="toolbar">
+    <strong>已装</strong>
+    <button onclick="updatePlugins()">检查更新</button>
+    <input id="plugin-source" placeholder="从源装：zip URL / 目录基址 / 本地路径" size="36">
+    <button onclick="installFromSource()">装</button>
+  </div>
+  <table>
+    <thead><tr><th>插件</th><th>钩子</th><th>来源</th><th>状态</th><th></th></tr></thead>
+    <tbody id="plugins-rows"></tbody>
+  </table>
+
+  <div class="toolbar">
+    <strong>市场</strong>
+    <input id="market-url" placeholder="市场地址：owner/repo 或 URL（缺省 = 官方市场）" size="42">
+    <button onclick="useMarket()">用这个市场</button>
+  </div>
+  <p class="hint">市场 = 一个仓库里的 <code>.claude-plugin/marketplace.json</code>（Claude Code 同款）。模版不用装：<code>keyland plugin init NAME</code> 就地生成一套。</p>
+  <table>
+    <thead><tr><th>插件</th><th>说明</th><th></th></tr></thead>
+    <tbody id="market-rows"></tbody>
+  </table>
 </div>
-<table>
-  <thead><tr><th>插件</th><th>市场</th><th>说明</th><th></th></tr></thead>
-  <tbody id="market-rows"></tbody>
-</table>
 
-<div id="made"></div>
-<table>
-  <thead><tr><th>名字</th><th>种类</th><th>项目 / 环境</th><th>提示</th><th></th></tr></thead>
-  <tbody id="rows"></tbody>
-</table>
 <div id="toast"></div>
 <script>
   const TOK = new URLSearchParams(location.hash.slice(1)).get('token')
       || sessionStorage.getItem('keyland-token') || '';
   if (TOK) sessionStorage.setItem('keyland-token', TOK);
   document.getElementById('who').textContent = TOK ? '' : '（缺 token：用 keyland ui page 打开这页）';
+
+  function showTab(name) {
+    for (const t of ['manage', 'plugins']) {
+      document.getElementById('tab-' + t).hidden = (t !== name);
+      document.getElementById('tabbtn-' + t).classList.toggle('active', t === name);
+    }
+  }
 
   async function api(method, path, body) {
     const r = await fetch(path, {
@@ -133,7 +155,6 @@ public enum ManagePage {
   };
 
   // 剪贴板三层兜底：clipboard API（可能被权限/兼容拦）→ execCommand → 显示出来手选。
-  // 不兜底就真会"报错无法写入剪贴板"把值弄丢。
   async function copy(t) {
     try { await navigator.clipboard.writeText(t); toast('已复制'); return true; } catch (e) {}
     try {
@@ -181,7 +202,8 @@ public enum ManagePage {
           <td class="hint">${esc(i.hint || '—')}${i.expiresAt ? ' · 到期 ' + new Date(i.expiresAt * 1000).toLocaleDateString() : ''}</td>
           <td class="row-actions">
             ${i.kind === 'ssh_key' ? `<button onclick="pub('${esc(i.name)}','${esc(i.environment)}')">复制公钥</button>
-            <button onclick="install('${esc(i.name)}','${esc(i.environment)}')">装进 ~/.ssh</button>` : ''}
+            <button onclick="install('${esc(i.name)}','${esc(i.environment)}')">装进 ~/.ssh</button>
+            <button onclick="toIcloud('${esc(i.name)}','${esc(i.environment)}')">公钥进 iCloud</button>` : ''}
             <button onclick="del('${esc(i.name)}','${esc(i.environment)}')">删</button>
           </td>
         </tr>`).join('') || '<tr><td colspan="5" class="muted">没有条目</td></tr>';
@@ -203,10 +225,13 @@ public enum ManagePage {
     try {
       const r = await api('POST', '/api/v1/ssh-keys', body);
       let extra = '';
-      if (document.getElementById('ssh-install').checked) {
-        const inst = await api('POST', '/api/v1/ssh-keys/install',
-                               { name: body.name, project: body.project, env: body.env });
-        extra = ` —— 已装进 <code>${esc(inst.path)}</code>`;
+      const instBody = { name: body.name, project: body.project, env: body.env,
+                         dotssh: document.getElementById('ssh-install').checked,
+                         icloud: document.getElementById('ssh-icloud').checked };
+      if (instBody.dotssh || instBody.icloud) {
+        const inst = await api('POST', '/api/v1/ssh-keys/install', instBody);
+        if (inst.path) extra += ` —— 已装进 <code>${esc(inst.path)}</code>`;
+        if (inst.icloudPath) extra += ` —— 公钥进 iCloud：<code>${esc(inst.icloudPath)}</code>`;
       }
       showMade(`<p class="ok">造好了 <code>${esc(body.name)}</code>（${esc(body.type)}）· ${esc(r.fingerprint)}${extra}</p>
          <p><code>${esc(r.publicKey)}</code> <button onclick="copy(${JSON.stringify(r.publicKey).replace(/"/g, '&quot;')})">复制公钥</button></p>`);
@@ -242,6 +267,13 @@ public enum ManagePage {
     } catch (e) { toast('取公钥失败：' + e.message); }
   }
 
+  async function toIcloud(name, env) {
+    try {
+      const r = await api('POST', '/api/v1/ssh-keys/install', { name, env, dotssh: false, icloud: true });
+      toast('公钥进 iCloud 了：' + r.icloudPath);
+    } catch (e) { toast('没放上去：' + e.message); }
+  }
+
   async function install(name, env) {
     try {
       const r = await api('POST', '/api/v1/ssh-keys/install', { name, env });
@@ -266,7 +298,7 @@ public enum ManagePage {
     } catch (e) { toast('没删掉：' + e.message); }
   }
 
-  // ---- 插件与市场（照 Claude Code 的 marketplace 模式：市场 = 仓库 + marketplace.json）----
+  // ---- 插件 tab ----
   async function loadPlugins() {
     try {
       const { plugins } = await api('GET', '/api/v1/plugins');
@@ -281,19 +313,37 @@ public enum ManagePage {
     } catch (e) { toast('插件读不到：' + e.message); }
   }
 
+  // 市场就一个地址：存 sessionStorage，换地址 = 换市场（缺省官方市场）
+  function marketAddr() {
+    return sessionStorage.getItem('keyland-market') || '';
+  }
+  async function useMarket() {
+    const m = document.getElementById('market-url').value.trim();
+    if (m) {
+      try {
+        await api('POST', '/api/v1/marketplace', { market: m });
+        sessionStorage.setItem('keyland-market', m);
+      } catch (e) { toast('这个市场用不了：' + e.message); return; }
+    } else {
+      sessionStorage.removeItem('keyland-market');
+    }
+    loadMarket();
+  }
+
   async function loadMarket() {
     try {
       const { markets, errors } = await api('GET', '/api/v1/marketplace');
-      document.getElementById('market-rows').innerHTML = markets.map(m =>
+      const want = marketAddr();
+      const shown = want ? markets.filter(m => m.id === want) : markets.slice(0, 1);
+      document.getElementById('market-rows').innerHTML = shown.map(m =>
         (m.plugins || []).map(p => `
           <tr>
             <td>${esc(p.name)}</td>
-            <td class="muted">${esc(m.name)}</td>
             <td class="hint">${esc(p.description)}</td>
             <td class="row-actions">${p.installed
               ? '<span class="hint">已装</span>'
               : `<button onclick="installPlugin('${esc(p.name)}','${esc(m.id)}')">安装</button>`}</td>
-          </tr>`).join('')).join('') || '<tr><td colspan="4" class="muted">市场里没有插件</td></tr>';
+          </tr>`).join('')).join('') || '<tr><td colspan="3" class="muted">这个市场里没有插件（模版用 keyland plugin init 就地生成）</td></tr>';
       if (errors && errors.length) toast('有市场拉不到：' + errors.join('；'));
     } catch (e) { toast('市场读不到：' + e.message); }
   }
@@ -330,22 +380,11 @@ public enum ManagePage {
     } catch (e) { toast('更新失败：' + e.message); }
   }
 
-  async function addMarket() {
-    const m = document.getElementById('market-add').value.trim();
-    if (!m) return;
-    try {
-      const r = await api('POST', '/api/v1/marketplace', { market: m });
-      toast(`加了市场：${r.name}（${r.plugins} 个插件）`);
-      document.getElementById('market-add').value = '';
-      loadMarket();
-    } catch (e) { toast('没加上：' + e.message); }
-  }
-
-  loadPlugins();
-  loadMarket();
   document.getElementById('q').addEventListener('input', load);
   loadFormats();
   load();
+  loadPlugins();
+  loadMarket();
 </script>
 """
 }

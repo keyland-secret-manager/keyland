@@ -440,6 +440,22 @@ public enum SSHKey {
         try fm.setAttributes([.posixPermissions: 0o644], ofItemAtPath: keyPath + ".pub")
         return keyPath
     }
+    /// 公钥进 iCloud Drive 的 `keyland/ssh/<name>.pub`（0644）。
+    /// 公钥是公开材料，随便进同步盘；**私钥永远不进任何同步盘**（DESIGN §5）。
+    /// 云开关（`keyland config cloud`）由调用方把门 —— 这里只管写。
+    @discardableResult
+    public static func installPublicToICloud(name: String, publicLine: String) throws -> String {
+        guard let cloud = BackupStore.cloudDir() else {
+            throw KeylandError("这台机器没有 iCloud Drive 容器（登录 iCloud 且开了 iCloud Drive 才有）")
+        }
+        let dir = cloud.appendingPathComponent("keyland/ssh", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let path = dir.appendingPathComponent(name + ".pub").path
+        try Data((publicLine + "\n").utf8).write(to: URL(fileURLWithPath: path))
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: path)
+        return path
+    }
+
     /// OpenSSH 风格指纹：`SHA256:` + base64(sha256(blob))，去掉 padding（与 `ssh-keygen -lf` 一致）。
     public static func fingerprintSHA256(blob: Data) -> String {
         let digest = SHA256.hash(data: blob)

@@ -123,7 +123,7 @@
 ```sh
 keyland plugin marketplace add owner/repo   # 把市场加进自己的清单
 keyland plugin market                        # 浏览；网页的市场区一键装
-keyland plugin install hello-keyland         # 按名字装（跨市场找第一个命中）
+keyland plugin install NAME                       # 按名字装（跨市场找第一个命中）
 ```
 
 装的插件留一份 `keyland-install.json`（来源 + 内容哈希）：`keyland plugin update` 或网页「检查更新」回源对比，**变了才换**。官方市场就是本仓库（`keyland-secret-manager/keyland`）；那份 `.claude-plugin/marketplace.json` 兼容 Claude Code —— 同一个仓库两边都能当市场用。

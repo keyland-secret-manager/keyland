@@ -1,15 +1,9 @@
 {
   "name": "keyland 官方市场",
-  "description": "keyland 插件：申请/续期步骤、健康检查、生成方案。hello-keyland 是活的模版。",
-  "owner": { "name": "keyland", "url": "https://github.com/keyland-secret-manager" },
-  "plugins": [
-    {
-      "name": "hello-keyland",
-      "description": "插件模版的活例子：install 申请步骤 / health 到期提醒 / generate 自定义生成方案。抄它改改就是自己的插件。",
-      "source": "./marketplace/plugins/hello-keyland",
-      "category": "template",
-      "tags": ["template", "example"],
-      "version": "1.0.0"
-    }
-  ]
+  "description": "keyland 插件市场（Claude Code 同款 marketplace.json）。插件发到自己的市场仓库里，页面上换市场地址即可；模版不用装 —— keyland plugin init NAME 就地生成一套。",
+  "owner": {
+    "name": "keyland",
+    "url": "https://github.com/keyland-secret-manager"
+  },
+  "plugins": []
 }

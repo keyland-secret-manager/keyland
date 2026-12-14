@@ -35,7 +35,7 @@ public struct AgentRouter {
         }
     }
 
-    public static let version = "0.3.6"
+    public static let version = "0.3.7"
 
     public let vault: Vault
     public let bearer: String
@@ -298,9 +298,20 @@ public struct AgentRouter {
                   let line = SSHKey.publicKeyLine(blob: blob, comment: name) else {
                 return .apiError(422, "这把 key 推不出公钥（老式 PEM）")
             }
-            let path = try SSHKey.installToDotSSH(name: name, privatePEM: value, publicLine: line,
-                                                  force: body["force"]?.boolValue ?? false)
-            return .json(200, .object(["path": .string(path), "publicKey": .string(line)]))
+            // 两个落点各自开关：~/.ssh（私钥 0600 + pub）与 iCloud（**只放公钥**）。
+            var resp: [String: JSONValue] = ["publicKey": .string(line)]
+            if body["dotssh"]?.boolValue ?? true {
+                let path = try SSHKey.installToDotSSH(name: name, privatePEM: value, publicLine: line,
+                                                      force: body["force"]?.boolValue ?? false)
+                resp["path"] = .string(path)
+            }
+            if body["icloud"]?.boolValue ?? false {
+                guard Settings.isOn(vault, Settings.cloudKey) else {
+                    return .apiError(400, "云开关是关的（keyland config cloud on 才往 iCloud 放东西）")
+                }
+                resp["icloudPath"] = .string(try SSHKey.installPublicToICloud(name: name, publicLine: line))
+            }
+            return .json(200, .object(resp))
         } catch let e as KeylandError { return .apiError(400, e.message) }
         catch { return .apiError(500, "\(error)") }
     }
