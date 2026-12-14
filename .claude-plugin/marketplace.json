@@ -1,9 +1,15 @@
 {
   "name": "keyland 官方市场",
   "description": "keyland 插件市场（Claude Code 同款 marketplace.json）。插件发到自己的市场仓库里，页面上换市场地址即可；模版不用装 —— keyland plugin init NAME 就地生成一套。",
-  "owner": {
-    "name": "keyland",
-    "url": "https://github.com/keyland-secret-manager"
-  },
-  "plugins": []
+  "owner": { "name": "keyland", "url": "https://github.com/keyland-secret-manager" },
+  "plugins": [
+    {
+      "name": "github",
+      "description": "GitHub PAT：申请步骤（开两种 token 页 + 贴回来）+ 健康检查（拿 token 问 GitHub 自己读过期还剩几天；细粒度 PAT 才读得到）。",
+      "source": "./marketplace/plugins/github",
+      "category": "auth",
+      "tags": ["github", "token", "pat"],
+      "version": "1.0.0"
+    }
+  ]
 }

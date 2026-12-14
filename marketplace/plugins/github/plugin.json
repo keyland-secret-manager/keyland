@@ -1,0 +1,8 @@
+{
+  "name": "github",
+  "label": "GitHub PAT",
+  "formats": ["github-pat", "github-fine"],
+  "hooks": { "install": "install.sh", "health": "health.sh" },
+  "needs_value": ["health"],
+  "timeout": 20
+}
