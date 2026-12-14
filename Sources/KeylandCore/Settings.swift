@@ -11,6 +11,8 @@ import Foundation
 public enum Settings {
     public static let menuBarKey = "ui:menubar"
     public static let cloudKey = "cloud"
+    /// 有新版就自己装好重启（Jobs 的 update-check 分支与菜单那行都看它）。缺省开。
+    public static let updateAutoKey = "update:auto"
 
     public static func isOn(_ vault: Vault, _ key: String) -> Bool {
         ((try? vault.metaValue(key)) ?? nil) != "off"

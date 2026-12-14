@@ -140,6 +140,7 @@ final class MenuBarController: NSObject, NSMenuDelegate, NSSearchFieldDelegate, 
     func menuDump() -> String {
         guard let menu = statusItem?.menu else { return "(还没有菜单)" }
         var lines: [String] = ["状态格 图标：\(statusIconSource)"]
+        lines.append("搜索框 \(Int(search.frame.width))pt（fitSearchWidth 按最宽行估的）")
         for it in menu.items {
             if it.isSeparatorItem { lines.append("  --"); continue }
             var marks: [String] = []
@@ -291,13 +292,32 @@ final class MenuBarController: NSObject, NSMenuDelegate, NSSearchFieldDelegate, 
             menu.addItem(hint)
         }
 
+        menu.addItem(item("新建 SSH 密钥…", #selector(newSSHKey(_:))))
+        menu.addItem(item("管理页面…", #selector(openManagePage(_:))))
         menu.addItem(item("复制 API token", #selector(copyBearer(_:))))
         menu.addItem(item("打开数据目录", #selector(openDataDir(_:))))
-        // 有新版就多一行（点了开发布页）；「停用菜单栏」是这个菜单里唯一管自己的开关
+        // 有新版就多一行（点了就地装好并重启）；「停用菜单栏」是这个菜单里唯一管自己的开关
         if let up = updateRow() { menu.addItem(.separator()); menu.addItem(up) }
         menu.addItem(item("停用菜单栏（下次起生效）", #selector(disableMenuBar(_:))))
         menu.addItem(.separator())
         menu.addItem(item("退出", #selector(quit(_:))))
+        fitSearchWidth(menu)
+    }
+
+    /// 菜单会被最宽的一行撑开，搜索框固定 240pt 就只占半截（用户截图里框右边一大截空的）。
+    /// 按各行实测宽度把框拉到跟菜单同宽。
+    private func fitSearchWidth(_ menu: NSMenu) {
+        var w: CGFloat = 240
+        for it in menu.items {
+            let width: CGFloat
+            if let at = it.attributedTitle, at.length > 0 {
+                width = at.size().width
+            } else if !it.title.isEmpty {
+                width = (it.title as NSString).size(withAttributes: [.font: NSFont.menuFont(ofSize: 0)]).width
+            } else { continue }
+            w = max(w, width + 48)   // 菜单项两边的留白
+        }
+        search.frame = NSRect(x: 0, y: 0, width: w.rounded(.up), height: 22)
     }
 
     private func viewItem(_ view: NSView) -> NSMenuItem {
@@ -520,14 +540,85 @@ final class MenuBarController: NSObject, NSMenuDelegate, NSSearchFieldDelegate, 
             return (tag, url)
         }
         guard let found else { return nil }
-        let it = item("有新版 \(found.tag)（现在是 \(AgentRouter.version)）", #selector(openUpdatePage(_:)))
+        let it = item("更新并重启到 \(found.tag)（现在 \(AgentRouter.version)）", #selector(installUpdate(_:)))
         it.representedObject = found.url
         return it
     }
 
-    @objc private func openUpdatePage(_ sender: NSMenuItem) {
-        guard let s = sender.representedObject as? String, let url = URL(string: s) else { return }
-        NSWorkspace.shared.open(url)
+    /// 有新版那一行：点了就地装并重启（下 zip → 对 SHA256 → 换包；`open` 排在换包后 3 秒）。
+    /// 网络+解包在后台线，换完把旧实例收掉 —— 先退干净，新包才起得来。
+    @objc private func installUpdate(_ sender: NSMenuItem) {
+        statusItem?.menu?.cancelTracking()
+        complain("正在下载并校验更新…")
+        Thread.detachNewThread { [weak self] in
+            do {
+                try Update.install(current: Semver(AgentRouter.version)!) { _ in }
+                DispatchQueue.main.async { self?.terminate() }
+            } catch {
+                DispatchQueue.main.async { self?.complain("更新没装上：\(error)") }
+            }
+        }
+    }
+
+    /// 新建 SSH 密钥（菜单里最常被要的"创建"）：问个名字，就地造 ed25519 存进默认项目/dev，
+    /// 指纹进提示字段。造完再问一句要不要把公钥行复制走 —— 公钥是公开材料，随便给。
+    @objc private func newSSHKey(_ sender: NSMenuItem) {
+        statusItem?.menu?.cancelTracking()
+        let a = NSAlert()
+        a.messageText = "新建 SSH 密钥"
+        a.informativeText = "条目名（如 id_github）。造一把 ed25519 存进 default/dev；私钥只活在库里。"
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 240, height: 24))
+        field.placeholderString = "id_github"
+        a.accessoryView = field
+        a.addButton(withTitle: "造一把")
+        a.addButton(withTitle: "取消")
+        guard a.runModal() == .alertFirstButtonReturn else { return }
+        let name = field.stringValue.trimmingCharacters(in: .whitespaces)
+        guard !name.isEmpty else { complain("名字不能为空"); return }
+        let done: Result<(fp: String, pub: String), Error> = service.onWork {
+            do {
+                let made = try SSHKey.generateEd25519(comment: "keyland \(name)")
+                _ = try vault.addItem(slug: "default", kind: .sshKey, name: name,
+                                      value: made.privatePEM, hint: made.fingerprint, actor: "menu")
+                return .success((made.fingerprint, made.publicLine))
+            } catch { return .failure(error) }
+        }
+        switch done {
+        case .failure(let e):
+            complain("没建成：\(e)")
+        case .success(let made):
+            let b = NSAlert()
+            b.messageText = "造好了 \(name)"
+            b.informativeText = "\(made.fp)\n\(made.pub)"
+            b.addButton(withTitle: "复制公钥")
+            b.addButton(withTitle: "好")
+            if b.runModal() == .alertFirstButtonReturn {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(made.pub, forType: .string)
+            }
+            if let menu = statusItem?.menu { populate(menu) }
+        }
+    }
+
+    /// 打开管理页（浏览器）：地址拼 `#token=…` —— fragment 只在浏览器里用，服务器不记。
+    @objc private func openManagePage(_ sender: NSMenuItem) {
+        statusItem?.menu?.cancelTracking()
+        let got: Result<String, Error> = service.onWork {
+            do {
+                let port = service.boundPort
+                guard port > 0 else { throw KeylandError("agent 没在跑") }
+                guard let bearer = try vault.apiBearer(), !bearer.isEmpty else {
+                    throw KeylandError("没有 bearer（keyland init）")
+                }
+                return .success("http://127.0.0.1:\(port)/manage#token=\(bearer)")
+            } catch { return .failure(error) }
+        }
+        switch got {
+        case .failure(let e):
+            complain("管理页开不了：\(e)")
+        case .success(let url):
+            if let u = URL(string: url) { NSWorkspace.shared.open(u) }
+        }
     }
 
     @objc private func disableMenuBar(_ sender: NSMenuItem) {

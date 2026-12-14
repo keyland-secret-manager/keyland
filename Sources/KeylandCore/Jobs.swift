@@ -340,6 +340,26 @@ public final class JobRunner {
                 notifier.deliver([n])
                 try vault.setMeta(n.id, String(now))
             }
+            // update-auto 开着就地装（缺省开）：下 zip → 对 SHA256 → 换包 → 重启。
+            // 装完进程就退 —— open（换包时排在 3 秒后）或 launchd 的 KeepAlive 拿新包再起。
+            if try Settings.isOn(vault, Settings.updateAutoKey) {
+                do {
+                    try Update.install(current: current) { _ in }
+                    try vault.setMeta("update:installed-tag", result.latest.tag)
+                    notifier.deliver([NotificationRequest(id: "notify:update-installed:\(result.latest.tag)",
+                                                         title: "keyland：已更新到 \(result.latest.tag)",
+                                                         body: "正在重启")])
+                    exit(0)
+                } catch {
+                    let n = NotificationRequest(id: "notify:update-failed:\(result.latest.tag)",
+                                                title: "keyland：自动更新没装上", body: "\(error)")
+                    if try vault.metaValue(n.id) == nil {
+                        notifier.deliver([n])
+                        try vault.setMeta(n.id, String(now))
+                    }
+                    return "\(kind.label)：有新版 \(result.latest.tag)，但自动更新没装上：\(error)"
+                }
+            }
             return "\(kind.label)：有新版 \(result.latest.tag)（现在 \(current)）"
         case .backupPrune:
             let gone = try prune(BackupRetention.local, BackupRetention.cloud)

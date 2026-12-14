@@ -134,6 +134,53 @@ final class SSHTests: XCTestCase {
         // 取回原字节（导出路径的正确性前提）
         XCTAssertEqual(try vault.plaintext(of: item), Data(plainEd25519.utf8))
     }
+    func testGenerateEd25519RoundTrip() throws {
+        let made = try SSHKey.generateEd25519(comment: "me@mbp")
+        let parsed = try SSHKey.parsePrivate(made.privatePEM)
+        XCTAssertEqual(parsed.format, .openssh)
+        XCTAssertFalse(parsed.isEncrypted)
+        let pair = try SSHKey.ed25519Secret(parsed)
+        XCTAssertEqual(pair.seed.count, 32)
+        XCTAssertEqual(pair.publicKey.count, 32)
+        XCTAssertEqual(parsed.fingerprint, made.fingerprint)
+        XCTAssertEqual(SSHKey.publicKeyLine(blob: try XCTUnwrap(parsed.publicKeyBlob), comment: "me@mbp"),
+                       made.publicLine)
+    }
+
+    /// 落盘的唯一例外：测试里临时写一把跟系统 `ssh-keygen` 对拍 —— 对拍是权威。
+    func testGenerateEd25519AgreesWithSSHKeygen() throws {
+        let made = try SSHKey.generateEd25519(comment: "x")
+        let dir = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("kl-gen-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let key = dir.appendingPathComponent("id_ed25519")
+        try made.privatePEM.write(to: key)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: key.path)
+
+        func capture(_ args: [String]) throws -> String {
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/usr/bin/ssh-keygen")
+            p.arguments = args
+            let out = Pipe()
+            p.standardOutput = out
+            p.standardError = out
+            try p.run()
+            let data = out.fileHandleForReading.readDataToEndOfFile()
+            p.waitUntilExit()
+            guard p.terminationStatus == 0 else {
+                throw NSError(domain: "ssh-keygen", code: Int(p.terminationStatus))
+            }
+            return String(decoding: data, as: UTF8.self)
+        }
+
+        // `ssh-keygen -y` 从私钥反推公钥（含 comment）—— seed 和 pub 对不对得上，这一步就定了
+        let y = try capture(["-y", "-f", key.path]).trimmingCharacters(in: .whitespacesAndNewlines)
+        XCTAssertEqual(y, made.publicLine)
+        // 指纹跟 `ssh-keygen -lf` 对齐
+        let lf = try capture(["-lf", key.path])
+        XCTAssertTrue(lf.contains(made.fingerprint), "ssh-keygen 指纹不一致：\(lf)")
+    }
 }
 
 private extension String {

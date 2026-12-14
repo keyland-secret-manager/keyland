@@ -235,6 +235,37 @@ public enum SSHKey {
         }
     }
 
+    /// 造一对 ed25519，直接产出 openssh-key-v1 的 PEM —— 全程在内存里，密钥材料不落盘（DESIGN §5）。
+    /// 布局是 `ed25519Secret` 注释那段的逆过程：check×2、keytype、pk、sk(seed‖pub)、comment、
+    /// 1,2,3,… 填到 8 的倍数。测试里拿 `ssh-keygen -y/-lf` 对拍当权威。
+    public static func generateEd25519(comment: String = "")
+        -> (privatePEM: Data, publicLine: String, fingerprint: String) {
+        let priv = Curve25519.Signing.PrivateKey()
+        let seed = priv.rawRepresentation            // 32 B
+        let pub = priv.publicKey.rawRepresentation   // 32 B
+
+        func u32(_ v: UInt32) -> Data {
+            var be = v.bigEndian
+            return Data(bytes: &be, count: 4)
+        }
+        func str(_ d: Data) -> Data { u32(UInt32(d.count)) + d }
+
+        let keytype = Data("ssh-ed25519".utf8)
+        let pubBlob = str(keytype) + str(pub)
+
+        let check = UInt32.random(in: .min ... .max)
+        var sec = u32(check) + u32(check)
+        sec += str(keytype) + str(pub) + str(seed + pub) + str(Data(comment.utf8))
+        var pad: UInt8 = 1
+        while sec.count % 8 != 0 { sec.append(pad); pad = pad &+ 1 }
+
+        var all = magic + str(Data("none".utf8)) + str(Data("none".utf8)) + str(Data())
+        all += u32(1) + str(pubBlob) + str(sec)
+
+        let b64 = all.base64EncodedString(options: [.lineLength76Characters, .endLineWithLineFeed])
+        let pem = Data("-----BEGIN OPENSSH PRIVATE KEY-----\n\(b64)\n-----END OPENSSH PRIVATE KEY-----\n".utf8)
+        return (pem, publicKeyLine(blob: pubBlob, comment: comment) ?? "", fingerprintSHA256(blob: pubBlob))
+    }
     /// OpenSSH 风格指纹：`SHA256:` + base64(sha256(blob))，去掉 padding（与 `ssh-keygen -lf` 一致）。
     public static func fingerprintSHA256(blob: Data) -> String {
         let digest = SHA256.hash(data: blob)

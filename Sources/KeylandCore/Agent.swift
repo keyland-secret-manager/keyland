@@ -35,7 +35,7 @@ public struct AgentRouter {
         }
     }
 
-    public static let version = "0.3.1"
+    public static let version = "0.3.2"
 
     public let vault: Vault
     public let bearer: String
@@ -92,6 +92,11 @@ public struct AgentRouter {
         if req.method == "POST", path == "/api/v1/auth/universal-auth/login" {
             return universalAuthLogin(req)
         }
+        // 管理页的壳匿名给（页面本身没数据，token 在 URL fragment 里，请求都不带它）；
+        // 它要用的接口全卡在 bearer 后面
+        if req.method == "GET", path == "/manage" || path == "/manage/" {
+            return Self.manageShell
+        }
         guard let token = req.bearerToken(), ConstTime.equals(token, bearer) else {
             authFailures.record(actor: Transport.tcp.auditActor, reason: Self.bearerRejectReason(req))
             // 401 会被官方 CLI 原样打印它的 message（S10 §2.1）
@@ -111,6 +116,16 @@ public struct AgentRouter {
                     ])
                 ])
             ]))
+        case ("GET", "/api/v1/keys"):
+            return manageList()
+        case ("POST", "/api/v1/ssh-keys"):
+            return manageCreateSSHKey(req)
+        case ("POST", "/api/v1/ssh-keys/public"):
+            return managePublicKey(req)
+        case ("POST", "/api/v1/tokens"):
+            return manageCreateToken(req)
+        case ("DELETE", "/api/v1/keys"):
+            return manageDelete(req)
         default:
             break
         }
@@ -135,6 +150,111 @@ public struct AgentRouter {
             }
         }
         return notFound()
+    }
+
+    // MARK: - 管理面（`/manage` 页的口子；除壳外全部卡 bearer）
+
+    static let manageShell = HTTPResponse(
+        status: 200,
+        headers: ["Content-Type": "text/html; charset=utf-8",
+                  "Content-Security-Policy": "default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'"],
+        body: Data(ManagePage.html.utf8))
+
+    private func manageList() -> HTTPResponse {
+        do {
+            let items = try vault.items()
+            return .json(200, .object(["items": .array(items.map { Self.itemJSON($0, value: nil) })]))
+        } catch { return .apiError(500, "\(error)") }
+    }
+
+    private func manageCreateSSHKey(_ req: HTTPRequest) -> HTTPResponse {
+        guard let body = try? JSON.parse(req.body),
+              let name = body["name"]?.stringValue, !name.isEmpty else {
+            return .apiError(400, "要 name（条目名）")
+        }
+        let project = body["project"]?.stringValue ?? "default"
+        let env = body["env"]?.stringValue ?? Environment.default
+        do {
+            let made = try SSHKey.generateEd25519(comment: body["comment"]?.stringValue ?? "keyland \(name)")
+            let item = try vault.addItem(slug: project, kind: .sshKey, name: name,
+                                         value: made.privatePEM, hint: made.fingerprint,
+                                         environment: env, actor: "page")
+            return .json(201, .object([
+                "name": .string(name),
+                "fingerprint": .string(made.fingerprint),
+                "publicKey": .string(made.publicLine),
+                "item": Self.itemJSON(item, value: nil),
+            ]))
+        } catch let e as KeylandError { return .apiError(400, e.message) }
+        catch { return .apiError(500, "\(error)") }
+    }
+
+    private func manageCreateToken(_ req: HTTPRequest) -> HTTPResponse {
+        guard let body = try? JSON.parse(req.body),
+              let name = body["name"]?.stringValue, !name.isEmpty else {
+            return .apiError(400, "要 name（条目名）")
+        }
+        let project = body["project"]?.stringValue ?? "default"
+        let env = body["env"]?.stringValue ?? Environment.default
+        let formatID = body["format"]?.stringValue ?? "hex32"
+        guard let f = Tokens.find(formatID), f.make != nil else {
+            return .apiError(400, "format 本地造不出来：\(formatID)（keyland gen ls 看有哪些）")
+        }
+        do {
+            let value = try Tokens.generate(as: f.id)
+            let hint = f.hint(value)
+            let item = try vault.addItem(slug: project, kind: .token, name: name,
+                                         value: Data(value.utf8), hint: hint,
+                                         environment: env, actor: "page")
+            // 值的出口只有这一次（创建响应）；存量值不走 HTTP —— 那是菜单/CLI 的线
+            return .json(201, .object([
+                "name": .string(name),
+                "hint": .string(hint ?? "-"),
+                "value": .string(value),
+                "item": Self.itemJSON(item, value: nil),
+            ]))
+        } catch let e as KeylandError { return .apiError(400, e.message) }
+        catch { return .apiError(500, "\(error)") }
+    }
+
+    private func managePublicKey(_ req: HTTPRequest) -> HTTPResponse {
+        guard let body = try? JSON.parse(req.body),
+              let name = body["name"]?.stringValue, !name.isEmpty else {
+            return .apiError(400, "要 name（条目名）")
+        }
+        let project = body["project"]?.stringValue ?? "default"
+        let env = body["env"]?.stringValue ?? Environment.default
+        do {
+            guard let item = try vault.item(slug: project, name: name, kind: .sshKey, environment: env) else {
+                return .apiError(404, "没有 ssh_key \(name)")
+            }
+            let value = try vault.reveal(item: item, actor: "page")
+            let parsed = try SSHKey.parsePrivate(value)
+            guard let blob = parsed.publicKeyBlob,
+                  let line = SSHKey.publicKeyLine(blob: blob, comment: name) else {
+                return .apiError(422, "这把 key 推不出公钥（老式 PEM）")
+            }
+            return .json(200, .object(["publicKey": .string(line)]))
+        } catch let e as KeylandError { return .apiError(400, e.message) }
+        catch { return .apiError(500, "\(error)") }
+    }
+
+    private func manageDelete(_ req: HTTPRequest) -> HTTPResponse {
+        guard let body = try? JSON.parse(req.body),
+              let name = body["name"]?.stringValue, !name.isEmpty else {
+            return .apiError(400, "要 name（条目名）")
+        }
+        let project = body["project"]?.stringValue ?? "default"
+        let env = body["env"]?.stringValue ?? Environment.default
+        let kind = body["kind"]?.stringValue.flatMap(ItemKind.init(rawValue:))
+        do {
+            guard let item = try vault.item(slug: project, name: name, kind: kind, environment: env) else {
+                return .apiError(404, "没有这条：\(project)/\(env)/\(name)")
+            }
+            try vault.delete(item: item, actor: "page")
+            return .json(200, .object(["deleted": .string(name)]))
+        } catch let e as KeylandError { return .apiError(400, e.message) }
+        catch { return .apiError(500, "\(error)") }
     }
 
     /// `GET /api/v4/secrets` —— 官方 CLI 唯一的读端点（S10 §2.1）。

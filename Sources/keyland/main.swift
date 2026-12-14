@@ -302,7 +302,7 @@ keyland — macOS 原生 SSH 密钥 / token 保管器
   keyland project add SLUG [--name 名字]         建项目
   keyland project ls                            列项目
   keyland add NAME --project SLUG [--kind token|ssh_key|secret]
-                    (--value-from-env V | --value-from-file P | --stdin | --format 本地可造的种类)
+            (--value-from-env V | --value-from-file P | --stdin | --format 本地可造的种类) [--comment C]
                     [--hint 指纹] [--expires YYYY-MM-DD] [--strip-trailing-newline]
                     --kind ssh_key 会当场解析私钥并自动记 SHA256 指纹（推不出就警告）
                     --format 顺带校验形状（粘贴截断当场报错，--force 才放行）；
@@ -318,6 +318,7 @@ keyland — macOS 原生 SSH 密钥 / token 保管器
                                                 导出私钥（0600）+ 跟着写一份 <dest>.pub（0644）；
                                                 --dest 给目录就写进 <目录>/<条目名>；
                                                 --icloud 只把公钥写进 iCloud Drive 的 keyland/ssh/（私钥不进同步盘）
+  keyland export public --name NAME [--comment C]  公钥行（ssh-ed25519 …）打到 stdout
   keyland install ssh --name NAME --target user@host [--port N] [--comment C] [--dry-run]
                                                 把公钥装到目标主机的 authorized_keys（整行去重，装过不重复写）；
                                                 私钥不出本机，连接走这台机器的 ssh（agent 就是 keyland）
@@ -396,11 +397,13 @@ token 的形状、生成与轮换：
                                                 直接调一个钩子，响应原样打出来（写插件时调试用）
 
 开关与更新（都存在库的 meta 里，跟着 KEYLAND_HOME 走；缺省都是开）：
-  keyland config                              看两个开关现在是什么
+  keyland config                              看三个开关现在是什么
   keyland config menu-bar on|off              .app 起来时要不要菜单栏图标（关了就只跑 agent）
   keyland config cloud on|off                 允不允许往 iCloud 放东西（sync push / backup --cloud / export --icloud）
-  keyland update check                        问 GitHub 有没有新版（只读公开 releases；定期 job 每天也查一次，
-                                                有新版走通知，同一版不刷屏）
+  keyland config update-auto on|off           有新版就自己装好重启（关了就只通知，手动 keyland update）
+  keyland update [--check] [--app PATH]       问 GitHub 有没有新版；不给 --check 就查完就装
+                                                （下 zip → 对 SHA256 → 换包 → 重启；定期 job 每天也查，
+                                                update-auto 开着就自己装，同一版不刷屏）
   keyland link [PATH] [--force]               把自己软链到 PATH（默认 ~/.local/bin/keyland）——
                                                 一个 .app 就够了，CLI 就用 app 里那份
 
@@ -795,6 +798,15 @@ func dispatch() throws {
             do { value = Data(try Tokens.generate(as: f.id).utf8) }
             catch let e as RotationError { fail(e.description) }
             generated = true
+        } else if kind == .sshKey {
+            // 不给值就现造一把 ed25519 —— "创建 SSH"的主路（`--comment` 写进 key 注释）
+            let made: (privatePEM: Data, publicLine: String, fingerprint: String)
+            do { made = try SSHKey.generateEd25519(comment: args.flag("comment") ?? "keyland \(name)") }
+            catch { fail("造 key 失败：\(error)") }
+            value = made.privatePEM
+            generated = true
+            note("造好了：\(made.fingerprint)")
+            note("公钥：\(made.publicLine)")
         } else {
             fail("得给值：--value-from-env NAME / --value-from-file PATH / --stdin，"
                  + "或者 --format 一个本地能造的种类（keyland gen ls）")
@@ -905,8 +917,26 @@ func dispatch() throws {
         out("删了 \(item.projectSlug)/\(item.kind.rawValue)/\(item.name)")
 
     case "export":
-        let sub = args.need(0, "export 子命令：ssh")
-        guard sub == "ssh" else { fail("export 只支持 ssh；token 直接 keyland get --out") }
+        let sub = args.need(0, "export 子命令：ssh/public")
+        if sub == "public" {
+            // 公钥行到 stdout：创建完要拿公钥、管理页上"复制公钥"都走这条
+            let name = positionalName(fallbackHint: "要导出公钥的 ssh_key 条目名")
+            let vault = openVault()
+            guard let item = try vault.item(slug: projectSlug, name: name, kind: .sshKey,
+                                            environment: args.flag("env")) else {
+                fail("\(projectSlug) 里没有 ssh_key \(name)")
+            }
+            let value = try vault.reveal(item: item, actor: "cli:uid\(getuid())")
+            let parsed: ParsedSSHKey
+            do { parsed = try SSHKey.parsePrivate(value) } catch { fail("私钥解析失败：\(error)") }
+            guard let blob = parsed.publicKeyBlob,
+                  let line = SSHKey.publicKeyLine(blob: blob, comment: args.flag("comment") ?? name) else {
+                fail("这把 key 推不出公钥（老式 PEM 私钥没有明文公钥段）")
+            }
+            out(line)
+            return
+        }
+        guard sub == "ssh" else { fail("export 只支持 ssh/public；token 直接 keyland get --out") }
         let name = positionalName(fallbackHint: "要导出的 ssh_key 条目名")
         let vault = openVault()
         guard let item = try vault.item(slug: projectSlug, name: name, kind: .sshKey, environment: args.flag("env")) else {
@@ -1846,51 +1876,61 @@ func dispatch() throws {
         }
 
     case "config":
-        // 两个开关都存在库的 meta 里（Settings.swift）：缺省开，老库不用迁移。
+        // 开关都存在库的 meta 里（Settings.swift）：缺省开，老库不用迁移。
         let vault = openVault()
         let key = args.positional.first
         let value = args.positional.count > 1 ? args.positional[1] : nil
         switch (key, value) {
         case (nil, nil):
-            out("menu-bar  \(Settings.describe(vault, Settings.menuBarKey))   .app 起来时要不要菜单栏图标")
-            out("cloud     \(Settings.describe(vault, Settings.cloudKey))   允不允许往 iCloud 放东西")
-            out("改：keyland config menu-bar on|off ／ keyland config cloud on|off")
+            out("menu-bar    \(Settings.describe(vault, Settings.menuBarKey))   .app 起来时要不要菜单栏图标")
+            out("cloud       \(Settings.describe(vault, Settings.cloudKey))   允不允许往 iCloud 放东西")
+            out("update-auto \(Settings.describe(vault, Settings.updateAutoKey))   有新版就自己装好重启")
+            out("改：keyland config menu-bar|cloud|update-auto on|off")
         case (let k?, let v?):
             let metaKey: String
             switch k {
             case "menu-bar": metaKey = Settings.menuBarKey
             case "cloud": metaKey = Settings.cloudKey
-            default: fail("不认识的开关：\(k)（menu-bar / cloud）")
+            case "update-auto": metaKey = Settings.updateAutoKey
+            default: fail("不认识的开关：\(k)（menu-bar / cloud / update-auto）")
             }
             guard v == "on" || v == "off" else { fail("值只认 on / off：\(v)") }
             try Settings.set(vault, metaKey, on: v == "on")
             out("\(k) = \(v)")
-            if metaKey == Settings.menuBarKey {
+            switch metaKey {
+            case Settings.menuBarKey:
                 out(v == "off" ? "  下次起 .app 就不显示菜单栏了（keyland config menu-bar on 开回来）"
                               : "  下次起 .app 就有菜单栏了")
-            } else {
+            case Settings.updateAutoKey:
+                out(v == "off" ? "  有新版只通知（keyland update 手动装）"
+                              : "  有新版自动装好并重启（菜单里也能手动点）")
+            default:
                 out(v == "off" ? "  从现在起不碰 iCloud（sync push / backup --cloud / export --icloud 都只落本地）"
                               : "  从现在起允许往 iCloud 放（sync push 会拷去 iCloud Drive 的 keyland/）")
             }
         default:
-            fail("用法：keyland config（看）／ keyland config menu-bar on|off ／ keyland config cloud on|off")
+            fail("用法：keyland config（看）／ keyland config menu-bar|cloud|update-auto on|off")
         }
-
     case "update":
-        // 现查一次 GitHub 的 releases（只读公开列表，不带任何本机信息）。
-        // 定期 job（update-check）每天也查；这条是"我现在就想知道"的入口。
-        let sub = args.positional.first ?? "check"
-        guard sub == "check" else { fail("update 只认 check") }
+        // 现查 GitHub releases（只读公开列表，不带本机信息）；定期 job 每天也查，
+        // update-auto 开着就自己装（Jobs 的 update-check 分支走同一套 Update.install）。
+        let checkOnly = args.bool("check") || args.positional.first == "check"
         guard let current = Semver(AgentRouter.version) else { fail("现在的版本号认不出：\(AgentRouter.version)") }
         let result: (upToDate: Bool, latest: UpdateInfo)
         do { result = try UpdateCheck.check(current: current) }
         catch let e as KeylandError { fail(e.message) }
         if result.upToDate {
             out("已是最新（\(current)）")
-        } else {
+        } else if checkOnly {
             out("有新版 \(result.latest.tag)（你现在 \(current)）")
             out("  \(result.latest.url)")
-            out("  下载 app.zip 与 SHA256SUMS，装法在发版说明里")
+            out("  keyland update 就地装好并重启")
+        } else {
+            do {
+                try Update.install(current: current, appPath: args.flag("app")) { note($0) }
+            } catch let e as KeylandError { fail(e.message) }
+            catch { fail("更新没装上：\(error)") }
+            out("装好了（\(result.latest.tag)），正在重启")
         }
 
     case "link":
@@ -1933,6 +1973,22 @@ func dispatch() throws {
         if sub == "notify" {
             // 只有 bundle 里的进程问得出这个问题，所以入口是 app 里那份可执行文件，不是终端里那个
             NotifyCheck.run(send: args.bool("send"))
+        }
+        if sub == "page" {
+            // 管理页（浏览器）：`#token=…` 走 URL fragment —— 不进服务器日志，浏览器里才用得到。
+            let vault = openVault()
+            guard let port = (try? vault.agentPort()) ?? nil, port > 0,
+                  AgentService.probeTCP(port: port) else {
+                fail("agent 没在跑（keyland ui run / keyland serve）")
+            }
+            guard let bearer = try? vault.apiBearer(), bearer.isEmpty == false else {
+                fail("没有 bearer：跑 keyland init")
+            }
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+            p.arguments = ["http://127.0.0.1:\(port)/manage#token=\(bearer)"]
+            try p.run()
+            out("http://127.0.0.1:\(port)/manage")
         }
         if sub == "run" {
             // 菜单栏就是 serve 的宿主（§2）：一个进程里既有三条 accept 线程也有 NSStatusItem。

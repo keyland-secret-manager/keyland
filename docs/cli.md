@@ -16,7 +16,7 @@
 |---|---|
 | `keyland init` | 建目录(0700)与库、KEK 进钥匙串、铸 HTTP bearer、建 `default` 项目；幂等 |
 | `keyland status` | 数据目录 / KEK 来源 / install id / 条目数 / agent 与 `ssh.sock` 在不在 / 能签的身份 |
-| `keyland version` | `keyland 0.3.1 (schema 1)` |
+| `keyland version` | `keyland 0.3.2 (schema 1)` |
 
 ## 项目
 
@@ -34,6 +34,7 @@ keyland set NAME (--stdin | --value-from-env V | --value-from-file P) [--format 
 - `add` 拒绝重名（故意的）；换值走 `set`：旧值进 `item_history`，提示字段跟着换。
 - `--format` 两用：值从外面来 → **校验形状**（粘贴截断当场报，`--force` 放行）；没给值且本地能造 → **现造一条**（不进 argv、不打屏）。
 - `--kind ssh_key` 解析私钥自动填指纹（带口令的推不出，只警告）。
+- `--kind ssh_key` **不给值**就现造一把 ed25519 存进去（`--comment C` 写进 key 注释，缺省 `keyland NAME`）；菜单的「新建 SSH 密钥…」走的就是这条路。
 - `--expires` 按本机时区零点算；到期只提醒，不自动禁用/删除。
 
 ## 看、取、删
@@ -78,6 +79,7 @@ keyland: GitHub 经典 PAT（`ghp_` + 36 位） 形状对不上：ghp_ 后面是
 
 ```
 keyland export ssh --name N [--icloud] [--dest PATH|目录] [--force] [--ssh-add|--ssh-add-plain]
+keyland export public --name N [--comment C]   # 公钥行（ssh-ed25519 …）到 stdout
 keyland install ssh --name N --target user@host [--port P] [--comment C] [--dry-run]
 keyland verify ssh --name N --pub PATH
 ```
@@ -86,6 +88,7 @@ keyland verify ssh --name N --pub PATH
 - `--icloud`：只把**公钥**写进 iCloud Drive 的 `keyland/ssh/`；私钥不进任何同步盘（去别的机器走 `sync push`，进别的应用走菜单 ⌥-分享）。
 - `install ssh --target`：公钥装进目标机 `~/.ssh/authorized_keys`（整行去重，装过不重复写）。私钥不出本机，认证提示照常出现在终端。`--dry-run` 只打将跑的命令。
 - `verify ssh`：对三方指纹（库里记的 / 库里字节推的 / `--pub` 文件的）。`--pub` 只收文件路径。
+- `export public`：公钥行到 stdout（创建完要拿公钥、给别的机器或网页上贴）。老式 PEM 推不出就报错。
 
 ## 常驻 agent
 
@@ -163,11 +166,24 @@ keyland ui run [--copy-ttl 15] [--port N] [--tick 30]    # 菜单栏 + 就地起
 keyland ui dump [--json] [--query Q] [--now TS] [--ssh]  # 菜单的 view-model，无 GUI 也能看
 keyland ui smoke [--open] [--query Q] [--click NAME] [--print-menu] [--stay N]
 keyland ui notify [--send]                               # 通知为什么没来（要在 .app 里那份问）
+keyland ui page                               # 浏览器开管理页（URL 带 #token）
 ```
 
 - 点一行 = 复制（审计记 `menu`）；剪贴板带 `ConcealedType`，默认 15 秒后清（只在内容还是我们的时候清）。
 - 菜单里一行**通知检测**（允许 / 被关 / 没问过 / 没打包）：授权只有第一次弹框，错过就一直静默。
 - `ui dump` 全程不解密；`ui smoke` 是渲染层的验收口（截图这条路不可靠：没屏幕录制授权的 `screencapture` 只给一张全黑图）。
+- 菜单里有「新建 SSH 密钥…」（问名字 → 造 ed25519 → 指纹入库，公钥可复制）和「管理页面…」（浏览器）；有新版那行是「更新并重启到 …」，点了就地装。
+
+## 开关与更新
+
+```
+keyland config                                # 看三个开关
+keyland config menu-bar|cloud|update-auto on|off
+keyland update [--check] [--app PATH]         # 问 GitHub 有没有新版；不给 --check 就查完就装
+```
+
+- **自动更新**（`update-auto`，缺省开）：`update-check` 每天查，有新版就下 zip → 对发布里 `SHA256SUMS` 的 SHA-256 → 原子换包（旧包挪 `.old-*` 兜回滚）→ 重启。关了就只通知，手动 `keyland update`。跑在 `.app` 里那份才有包可换；裸二进制用 `--app /Applications/Keyland.app` 指一个。
+- **管理页**（`/manage`，浏览器）：列表 + 过滤、建 SSH 密钥（当场给公钥行）、建 token（值只在创建那一次出现，直接进剪贴板）、删条目。写接口 `POST /api/v1/ssh-keys`、`POST /api/v1/tokens`、`POST /api/v1/ssh-keys/public`、`DELETE /api/v1/keys`，全卡 bearer；存量条目的**值**不走 HTTP（复制值还是菜单 / `keyland get`）。
 
 ## 定期 job
 
