@@ -35,7 +35,7 @@ public struct AgentRouter {
         }
     }
 
-    public static let version = "0.3.9"
+    public static let version = "0.3.10"
 
     public let vault: Vault
     public let bearer: String

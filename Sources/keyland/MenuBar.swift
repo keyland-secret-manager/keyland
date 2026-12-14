@@ -377,7 +377,7 @@ final class MenuBarController: NSObject, NSMenuDelegate, NSSearchFieldDelegate, 
         // 过期条目加个记号：颜色在深浅色菜单里不一定显眼，形状才有把握看见
         if row.expiry == .expired { it.image = symbol("exclamationmark.triangle.fill", NSColor.systemRed) }
         else if row.expiry == .dueSoon { it.image = symbol("clock", NSColor.secondaryLabelColor) }
-        // ssh 行 = 二级菜单：复制公钥是主用途；私钥明说"慎"；装进 ~/.ssh / 公钥进 iCloud / 管理页一键到位。
+        // ssh 行 = 二级菜单。**私钥的唯一去向是 ~/.ssh**（不复制、不分享、不送设备）；可分享的只有公钥。
         if row.kind == .sshKey {
             it.action = nil
             let sub = NSMenu()
@@ -387,8 +387,6 @@ final class MenuBarController: NSObject, NSMenuDelegate, NSSearchFieldDelegate, 
                 ("分享…（公钥）", #selector(sharePublicRow(_:))),
                 ("装进 ~/.ssh", #selector(installToDotSSHRow(_:))),
                 ("公钥进 iCloud", #selector(installToICloudRow(_:))),
-                ("送到我的设备（AirDrop 私钥）…", #selector(sharePrivateRow(_:))),
-                ("复制私钥（慎）", #selector(copyValue(_:))),
                 ("在管理页打开", #selector(openInManage(_:))),
                 ("删除…", #selector(deleteRow(_:))),
             ]
@@ -481,14 +479,6 @@ final class MenuBarController: NSObject, NSMenuDelegate, NSSearchFieldDelegate, 
         sharePublic(tag)
     }
 
-    /// 子菜单「送到我的设备…」：私钥文件 AirDrop 给自己的手机（moshi / Shellfish 这类客户端导入）
-    /// —— 对外的分享一律是公钥（上一条），这条只服务"把自己的 key 带到自己设备"。
-    @objc private func sharePrivateRow(_ sender: NSMenuItem) {
-        guard let tag = sender.representedObject as? RowTag else { return }
-        statusItem?.menu?.cancelTracking()
-        confirmAndSharePrivate(tag)
-    }
-
     /// 子菜单「删除…」：先认"装出去的副本"（内容哈希一致 = 我们的副本），问要不要一起删；
     /// 用户改过的文件（哈希不一致）永远不碰。**先认后删** —— 条目没了就再也对不了哈希。
     @objc private func deleteRow(_ sender: NSMenuItem) {
@@ -567,35 +557,6 @@ final class MenuBarController: NSObject, NSMenuDelegate, NSSearchFieldDelegate, 
         }
     }
 
-    private func confirmAndSharePrivate(_ tag: RowTag) {
-        let alert = NSAlert()
-        alert.messageText = "把 \(tag.name) 的私钥文件送到你的设备？"
-        alert.informativeText = "分享出去的是这把钥匙的副本（0600 的临时文件）：AirDrop 给手机上 moshi / Shellfish 这类客户端导入，"
-            + "或 1Password / Secretive 收进自己的库 —— 从那一刻起那份副本归对方管，keyland 收不回。公钥不需要这一步。"
-        alert.addButton(withTitle: "分享私钥文件")
-        alert.addButton(withTitle: "算了")
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
-        let outcome: Result<URL, Error> = service.onWork {
-            do {
-                guard let item = try vault.item(id: tag.id) else {
-                    throw KeylandError("条目不在了（也许刚被删掉）：\(tag.name)")
-                }
-                let value = try vault.reveal(item: item, actor: "menu-share")
-                let dest = URL(fileURLWithPath: NSTemporaryDirectory())
-                    .appendingPathComponent("keyland-share-\(item.name)-\(UUID().uuidString.prefix(8))")
-                try value.write(to: dest, options: .atomic)
-                try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: dest.path)
-                return .success(dest)
-            } catch { return .failure(error) }
-        }
-        switch outcome {
-        case .failure(let e): complain("\(tag.name)：\(e)")
-        case .success(let file):
-            presentShare(items: [file])
-            // 面板是异步收件：给对方应用留 60 秒把文件收走，然后把临时副本删掉
-            delay(60) { try? FileManager.default.removeItem(at: file) }
-        }
-    }
 
     private func presentShare(items: [Any]) {
         guard let button = statusItem?.button else {
