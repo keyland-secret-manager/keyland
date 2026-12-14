@@ -418,12 +418,19 @@ public enum SSHKey {
         return out
     }
 
-    /// 把一把 key 写进 `~/.ssh/<name>`（0600）+ `<name>.pub`（0644）。已存在就拒绝（`force` 才覆盖）。
-    /// 返回私钥路径。这是"生成完要能直接 ssh 用"的那一步。
+    /// 把一把 key 写进 `~/.ssh/<name>`（0600）+ `<name>.pub`（0644）。这是"生成完要能直接 ssh 用"
+    /// 也是**私钥的唯一出口**。重名先认是不是同一把（内容哈希）：
+    /// 同一把 = 幂等成功；**另一把占着名 = conflict（带对方指纹）**，盖不盖由人定（`force` 直接盖）。
+    public enum DotSSHOutcome: Sendable, Equatable {
+        case installed(path: String)
+        case alreadyInstalled(path: String)              // 同一把，本来就装着
+        case conflict(path: String, occupant: String)    // 另一把 key 占着名（occupant = 对方指纹）
+    }
+
     @discardableResult
     public static func installToDotSSH(name: String, privatePEM: Data, publicLine: String,
                                        force: Bool = false,
-                                       home: String = NSHomeDirectory()) throws -> String {
+                                       home: String = NSHomeDirectory()) throws -> DotSSHOutcome {
         let fm = FileManager.default
         let dir = (home as NSString).appendingPathComponent(".ssh")
         if !fm.fileExists(atPath: dir) {
@@ -431,14 +438,22 @@ public enum SSHKey {
                                    attributes: [.posixPermissions: 0o700])
         }
         let keyPath = (dir as NSString).appendingPathComponent(name)
-        guard !fm.fileExists(atPath: keyPath) || force else {
-            throw KeylandError("~/.ssh/\(name) 已存在 —— 换个名字或 force 覆盖")
+        if fm.fileExists(atPath: keyPath) {
+            let existing = (try? Data(contentsOf: URL(fileURLWithPath: keyPath))) ?? Data()
+            if sha256hex(existing) == sha256hex(privatePEM) {
+                // 同一把：幂等成功。顺手把 .pub 对齐（公钥是公开材料，重写无害）
+                try? Data((publicLine + "\n").utf8).write(to: URL(fileURLWithPath: keyPath + ".pub"))
+                try? fm.setAttributes([.posixPermissions: 0o644], ofItemAtPath: keyPath + ".pub")
+                return .alreadyInstalled(path: keyPath)
+            }
+            let occupant = (try? SSHKey.parsePrivate(existing))?.fingerprint ?? "认不出的文件"
+            guard force else { return .conflict(path: keyPath, occupant: occupant) }
         }
         try privatePEM.write(to: URL(fileURLWithPath: keyPath))
         try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: keyPath)
         try Data((publicLine + "\n").utf8).write(to: URL(fileURLWithPath: keyPath + ".pub"))
         try fm.setAttributes([.posixPermissions: 0o644], ofItemAtPath: keyPath + ".pub")
-        return keyPath
+        return .installed(path: keyPath)
     }
     /// 公钥进 iCloud Drive 的 `keyland/ssh/<name>.pub`（0644）。
     /// 公钥是公开材料，随便进同步盘；**私钥永远不进任何同步盘**（DESIGN §5）。
@@ -488,6 +503,18 @@ public enum SSHKey {
         if let cloudPath, let text = try? String(contentsOfFile: cloudPath, encoding: .utf8) {
             add(cloudPath, "公钥 iCloud",
                 matches: text.trimmingCharacters(in: .whitespacesAndNewlines) == pubNorm)
+        }
+        // 再扫一遍 ~/.ssh：**换过名装的副本**（装机时"换名"那条路）也认得出来 ——
+        // 认亲只看内容哈希，不看文件名，删条目时不会漏掉它。
+        let sshDir = (home as NSString).appendingPathComponent(".ssh")
+        if let kids = try? FileManager.default.contentsOfDirectory(atPath: sshDir) {
+            let privHex = sha256hex(privatePEM)
+            for kid in kids.sorted() where kid != name && !kid.hasSuffix(".pub") {
+                let p = (sshDir as NSString).appendingPathComponent(kid)
+                if let d = try? Data(contentsOf: URL(fileURLWithPath: p)), sha256hex(d) == privHex {
+                    add(p, "私钥 ~/.ssh（换名装的）", matches: true)
+                }
+            }
         }
         return out
     }

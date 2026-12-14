@@ -639,16 +639,7 @@ final class MenuBarController: NSObject, NSMenuDelegate, NSSearchFieldDelegate, 
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(made.pub, forType: .string)
             case .alertSecondButtonReturn:
-                let installed: Result<String, Error> = service.onWork {
-                    do {
-                        return .success(try SSHKey.installToDotSSH(name: name, privatePEM: made.pem,
-                                                                   publicLine: made.pub))
-                    } catch { return .failure(error) }
-                }
-                switch installed {
-                case .failure(let e): complain("没装进 ~/.ssh：\(e)")
-                case .success(let path): complain("写进 ~/.ssh 了：\(path)（公钥在 \(path).pub）")
-                }
+                doInstallToDotSSH(name: name, pem: made.pem, pub: made.pub)
             default:
                 break
             }
@@ -722,7 +713,7 @@ final class MenuBarController: NSObject, NSMenuDelegate, NSSearchFieldDelegate, 
     @objc private func installToDotSSHRow(_ sender: NSMenuItem) {
         guard let tag = sender.representedObject as? RowTag else { return }
         statusItem?.menu?.cancelTracking()
-        let out: Result<String, Error> = service.onWork {
+        let got: Result<(pem: Data, pub: String), Error> = service.onWork {
             do {
                 guard let item = try vault.item(id: tag.id) else { throw KeylandError("条目不在了：\(tag.name)") }
                 let value = try vault.reveal(item: item, actor: "menu")
@@ -731,12 +722,59 @@ final class MenuBarController: NSObject, NSMenuDelegate, NSSearchFieldDelegate, 
                       let line = SSHKey.publicKeyLine(blob: blob, comment: tag.name) else {
                     throw KeylandError("这把 key 推不出公钥（老式 PEM）")
                 }
-                return .success(try SSHKey.installToDotSSH(name: tag.name, privatePEM: value, publicLine: line))
+                return .success((value, line))
             } catch { return .failure(error) }
         }
+        switch got {
+        case .failure(let e): complain("读不到 key：\(e)")
+        case .success(let k): doInstallToDotSSH(name: tag.name, pem: k.pem, pub: k.pub)
+        }
+    }
+
+    /// 装进 ~/.ssh 的统一入口（菜单两处用）。**私钥导入的唯一动作**：
+    /// 同一把 = 幂等成功；另一把占名 = 三选（覆盖 / 换名 / 取消），不闷头拒也不闷头盖。
+    private func doInstallToDotSSH(name: String, pem: Data, pub: String) {
+        let out: Result<SSHKey.DotSSHOutcome, Error> = service.onWork {
+            do { return .success(try SSHKey.installToDotSSH(name: name, privatePEM: pem, publicLine: pub)) }
+            catch { return .failure(error) }
+        }
         switch out {
-        case .failure(let e): complain("没装进 ~/.ssh：\(e)")
-        case .success(let path): flash("装进 ~/.ssh 了：\(path)（公钥在 \(path).pub）")
+        case .failure(let e):
+            complain("没装进 ~/.ssh：\(e)")
+        case .success(let r):
+            switch r {
+            case .installed(let path):
+                flash("装进 ~/.ssh 了：\(path)（公钥在 \(path).pub）")
+            case .alreadyInstalled(let path):
+                flash("已经装着了（同一把）：\(path)")
+            case .conflict(let path, let occupant):
+                let a = NSAlert()
+                a.messageText = "~/.ssh/\(name) 被另一把 key 占着"
+                a.informativeText = "占着的是 \(occupant)（\(path)）。覆盖它，还是换个名字装？"
+                a.addButton(withTitle: "覆盖")
+                a.addButton(withTitle: "换名…")
+                a.addButton(withTitle: "取消")
+                switch a.runModal() {
+                case .alertFirstButtonReturn:
+                    _ = try? SSHKey.installToDotSSH(name: name, privatePEM: pem, publicLine: pub, force: true)
+                    flash("覆盖了 \(path)")
+                case .alertSecondButtonReturn:
+                    let f = NSAlert()
+                    f.messageText = "换个名字装进 ~/.ssh"
+                    f.informativeText = "私钥写进 ~/.ssh/<新名字>（0600）。"
+                    let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 220, height: 24))
+                    field.stringValue = name + "-1"
+                    f.accessoryView = field
+                    f.addButton(withTitle: "装")
+                    f.addButton(withTitle: "取消")
+                    guard f.runModal() == .alertFirstButtonReturn else { return }
+                    let nn = field.stringValue.trimmingCharacters(in: .whitespaces)
+                    guard !nn.isEmpty, !nn.contains("/"), nn != name else { complain("名字不合法"); return }
+                    doInstallToDotSSH(name: nn, pem: pem, pub: pub)
+                default:
+                    break
+                }
+            }
         }
     }
 

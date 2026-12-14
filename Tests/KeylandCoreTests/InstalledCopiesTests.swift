@@ -41,8 +41,8 @@ final class InstalledCopiesTests: XCTestCase {
         XCTAssertEqual(byKind["公钥 ~/.ssh"], true)
         XCTAssertEqual(byKind["公钥 iCloud"], false, "内容不一样的文件绝不算我们的副本")
 
-        // 没落过盘的落点不出现
-        let none = SSHKey.installedCopies(name: "id_y", privatePEM: pem, publicLine: pub,
+        // **另一把** key（不同材料）：盘上没它的副本
+        let none = SSHKey.installedCopies(name: "id_y", privatePEM: Data("OTHER-KEY".utf8), publicLine: pub,
                                           home: home.path, cloudDir: cloud)
         XCTAssertTrue(none.isEmpty, "\(none)")
     }
@@ -57,5 +57,17 @@ final class InstalledCopiesTests: XCTestCase {
                                             home: home.path, cloudDir: tmpDir())
         XCTAssertEqual(copies.count, 1)
         XCTAssertFalse(copies[0].matches)
+    }
+
+    /// 换名装的副本（~/.ssh/id_x-1）也要认得出来 —— 认亲只看内容哈希，不看文件名。
+    func testRenamedInstallIsStillFound() throws {
+        let home = tmpDir()
+        try FileManager.default.createDirectory(at: home.appendingPathComponent(".ssh"),
+                                                withIntermediateDirectories: true)
+        let pem = Data("RENAMED-COPY".utf8)
+        try pem.write(to: home.appendingPathComponent(".ssh/id_x-1"))
+        let copies = SSHKey.installedCopies(name: "id_x", privatePEM: pem, publicLine: "",
+                                            home: home.path, cloudDir: tmpDir())
+        XCTAssertTrue(copies.contains { $0.path.hasSuffix("id_x-1") && $0.matches }, "\(copies)")
     }
 }

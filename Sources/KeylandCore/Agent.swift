@@ -35,7 +35,7 @@ public struct AgentRouter {
         }
     }
 
-    public static let version = "0.3.10"
+    public static let version = "0.3.11"
 
     public let vault: Vault
     public let bearer: String
@@ -303,9 +303,19 @@ public struct AgentRouter {
             // 两个落点各自开关：~/.ssh（私钥 0600 + pub）与 iCloud（**只放公钥**）。
             var resp: [String: JSONValue] = ["publicKey": .string(line)]
             if body["dotssh"]?.boolValue ?? true {
-                let path = try SSHKey.installToDotSSH(name: name, privatePEM: value, publicLine: line,
-                                                      force: body["force"]?.boolValue ?? false)
-                resp["path"] = .string(path)
+                switch try SSHKey.installToDotSSH(name: name, privatePEM: value, publicLine: line,
+                                                  force: body["force"]?.boolValue ?? false) {
+                case .installed(let path), .alreadyInstalled(let path):
+                    resp["path"] = .string(path)
+                case .conflict(let path, let occupant):
+                    // 重名且是**另一把** key：409 带上对方指纹，覆盖/换名由人定
+                    return .json(409, .object([
+                        "message": .string("~/.ssh/\(name) 被另一把 key 占着：\(occupant)"),
+                        "error": .string("Conflict"),
+                        "path": .string(path),
+                        "occupant": .string(occupant),
+                    ]))
+                }
             }
             if body["icloud"]?.boolValue ?? false {
                 guard Settings.isOn(vault, Settings.cloudKey) else {

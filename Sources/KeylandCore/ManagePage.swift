@@ -275,18 +275,14 @@ public enum ManagePage {
     } catch (e) { toast('没放上去：' + e.message); }
   }
 
-  async function install(name, env) {
+  async function install(name, env, force = false) {
     try {
-      const r = await api('POST', '/api/v1/ssh-keys/install', { name, env });
-      toast('装好了：' + r.path);
+      const r = await api('POST', '/api/v1/ssh-keys/install', { name, env, force });
+      toast(force ? '覆盖了：' + r.path : '装好了：' + r.path);
     } catch (e) {
-      if (String(e.message).includes('已存在')) {
-        if (confirm(name + ' 已在 ~/.ssh —— 覆盖它？')) {
-          try {
-            const r = await api('POST', '/api/v1/ssh-keys/install', { name, env, force: true });
-            toast('覆盖了：' + r.path);
-          } catch (e2) { toast('没装上：' + e2.message); }
-        }
+      // 409 = 重名且是另一把 key（标准公私钥语义：同一把是幂等的，不会走到这）
+      if (String(e.message).includes('占着')) {
+        if (confirm(e.message + '\n\n确定 = 覆盖它；取消 = 不动')) install(name, env, true);
       } else { toast('没装上：' + e.message); }
     }
   }

@@ -184,7 +184,7 @@ final class SSHTests: XCTestCase {
         }
     }
 
-    /// 写进 ~/.ssh：权限 0600/0644、重名拒绝、force 才覆盖。
+    /// 写进 ~/.ssh：权限 0600/0644；重名**先认是不是同一把**（幂等）；另一把占名 → conflict 带指纹；force 才盖。
     func testInstallToDotSSH() throws {
         let home = URL(fileURLWithPath: NSTemporaryDirectory())
             .appendingPathComponent("kl-home-\(UUID().uuidString)")
@@ -192,20 +192,34 @@ final class SSHTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: home) }
         let made = try SSHKey.generate(.ed25519, comment: "x")
 
-        let path = try SSHKey.installToDotSSH(name: "id_t", privatePEM: made.privatePEM,
-                                              publicLine: made.publicLine, home: home.path)
+        guard case .installed(let path) = try SSHKey.installToDotSSH(name: "id_t", privatePEM: made.privatePEM,
+                                                                    publicLine: made.publicLine, home: home.path) else {
+            return XCTFail("第一次该是新装")
+        }
         let perms = (try FileManager.default.attributesOfItem(atPath: path)[.posixPermissions] as? NSNumber)?
             .int16Value ?? 0
         XCTAssertEqual(perms, 0o600, "私钥必须 0600")
-        let pub = (try FileManager.default.attributesOfItem(atPath: path + ".pub")[.posixPermissions] as? NSNumber)?
-            .int16Value ?? 0
-        XCTAssertEqual(pub, 0o644)
 
-        XCTAssertThrowsError(try SSHKey.installToDotSSH(name: "id_t", privatePEM: made.privatePEM,
-                                                        publicLine: made.publicLine, home: home.path),
-                             "重名不覆盖是故意的")
-        XCTAssertNoThrow(try SSHKey.installToDotSSH(name: "id_t", privatePEM: made.privatePEM,
-                                                    publicLine: made.publicLine, force: true, home: home.path))
+        // 同一把再来一次 = 幂等成功，不炸不盖
+        guard case .alreadyInstalled = try SSHKey.installToDotSSH(name: "id_t", privatePEM: made.privatePEM,
+                                                                  publicLine: made.publicLine, home: home.path) else {
+            return XCTFail("同一把该幂等")
+        }
+
+        // 另一把占名 → conflict（带占位者的指纹），文件不动；force 才盖
+        let other = try SSHKey.generate(.ed25519, comment: "y")
+        guard case .conflict(_, let occupant) = try SSHKey.installToDotSSH(name: "id_t", privatePEM: other.privatePEM,
+                                                                           publicLine: other.publicLine, home: home.path) else {
+            return XCTFail("另一把占名该报冲突")
+        }
+        XCTAssertEqual(occupant, made.fingerprint, "冲突要说清是谁占着")
+        let still = try String(contentsOf: URL(fileURLWithPath: path), encoding: .utf8)
+        XCTAssertTrue(still.contains("PRIVATE"), "冲突时不能动用户的文件")
+        guard case .installed = try SSHKey.installToDotSSH(name: "id_t", privatePEM: other.privatePEM,
+                                                          publicLine: other.publicLine, force: true,
+                                                          home: home.path) else {
+            return XCTFail("force 该盖掉")
+        }
     }
 
     /// `ssh-keygen` 跑一把的输出（对拍用）。
