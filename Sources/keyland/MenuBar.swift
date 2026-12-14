@@ -38,6 +38,8 @@ final class MenuBarController: NSObject, NSMenuDelegate, NSSearchFieldDelegate, 
     private let search = MenuSearchField()
     /// 搜索框的容器：NSMenu 里的自定义 view 贴死菜单边，两侧各留 12pt 得自己做。
     private let searchWrap = NSView(frame: NSRect(x: 0, y: 0, width: 240, height: 28))
+    /// `keyland` 命令进没进 PATH（app 起来就自动链；菜单里有问题才显示行动行）
+    private var cliStatus = CLIPath.Status(path: nil, message: "", ok: true)
     private var query: String?
     private var lastPort: UInt16 = 0
     /// 环境性的提示（比如"这台跑不了通知"），摆在页脚下面、灰着不能点。
@@ -98,6 +100,7 @@ final class MenuBarController: NSObject, NSMenuDelegate, NSSearchFieldDelegate, 
         item.menu = menu
         refreshNotifyStatus()   // 预问一次，免得第一次打开时那一行是空的
         statusItem = item
+        cliStatus = CLIPath.ensure()
 
         search.frame = NSRect(x: 12, y: 3, width: 216, height: 22)
         searchWrap.addSubview(search)
@@ -298,6 +301,7 @@ final class MenuBarController: NSObject, NSMenuDelegate, NSSearchFieldDelegate, 
         menu.addItem(item("新建 SSH 密钥…", #selector(newSSHKey(_:))))
         menu.addItem(item("管理页面…", #selector(openManagePage(_:))))
         menu.addItem(item("打开数据目录", #selector(openDataDir(_:))))
+        if !cliStatus.ok { menu.addItem(item("把 keyland 加进 PATH…", #selector(fixCLIPath(_:)))) }
         // 有新版就多一行（点了就地装好并重启）；「停用菜单栏」是这个菜单里唯一管自己的开关
         if let up = updateRow() { menu.addItem(.separator()); menu.addItem(up) }
         menu.addItem(item("停用菜单栏（下次起生效）", #selector(disableMenuBar(_:))))
@@ -413,6 +417,14 @@ final class MenuBarController: NSObject, NSMenuDelegate, NSSearchFieldDelegate, 
 
     @objc private func openDataDir(_ sender: NSMenuItem) {
         NSWorkspace.shared.open(dataDir)
+    }
+
+    /// `keyland` 命令不在 PATH 里的那条行动行：点了再试一次。
+    @objc private func fixCLIPath(_ sender: NSMenuItem) {
+        statusItem?.menu?.cancelTracking()
+        cliStatus = CLIPath.ensure()
+        complain(cliStatus.message)
+        if let menu = statusItem?.menu { populate(menu) }
     }
 
     @objc private func quit(_ sender: NSMenuItem) {
@@ -569,12 +581,12 @@ final class MenuBarController: NSObject, NSMenuDelegate, NSSearchFieldDelegate, 
         guard a.runModal() == .alertFirstButtonReturn else { return }
         let name = field.stringValue.trimmingCharacters(in: .whitespaces)
         guard !name.isEmpty else { complain("名字不能为空"); return }
-        let done: Result<(fp: String, pub: String), Error> = service.onWork {
+        let done: Result<(fp: String, pub: String, pem: Data), Error> = service.onWork {
             do {
-                let made = try SSHKey.generateEd25519(comment: "keyland \(name)")
+                let made = try SSHKey.generate(.ed25519, comment: "keyland \(name)")
                 _ = try vault.addItem(slug: "default", kind: .sshKey, name: name,
                                       value: made.privatePEM, hint: made.fingerprint, actor: "menu")
-                return .success((made.fingerprint, made.publicLine))
+                return .success((made.fingerprint, made.publicLine, made.privatePEM))
             } catch { return .failure(error) }
         }
         switch done {
@@ -585,10 +597,25 @@ final class MenuBarController: NSObject, NSMenuDelegate, NSSearchFieldDelegate, 
             b.messageText = "造好了 \(name)"
             b.informativeText = "\(made.fp)\n\(made.pub)"
             b.addButton(withTitle: "复制公钥")
+            b.addButton(withTitle: "写进 ~/.ssh")
             b.addButton(withTitle: "好")
-            if b.runModal() == .alertFirstButtonReturn {
+            switch b.runModal() {
+            case .alertFirstButtonReturn:
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(made.pub, forType: .string)
+            case .alertSecondButtonReturn:
+                let installed: Result<String, Error> = service.onWork {
+                    do {
+                        return .success(try SSHKey.installToDotSSH(name: name, privatePEM: made.pem,
+                                                                   publicLine: made.pub))
+                    } catch { return .failure(error) }
+                }
+                switch installed {
+                case .failure(let e): complain("没装进 ~/.ssh：\(e)")
+                case .success(let path): complain("写进 ~/.ssh 了：\(path)（公钥在 \(path).pub）")
+                }
+            default:
+                break
             }
             if let menu = statusItem?.menu { populate(menu) }
         }

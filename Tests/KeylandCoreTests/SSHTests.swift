@@ -158,21 +158,6 @@ final class SSHTests: XCTestCase {
         try made.privatePEM.write(to: key)
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: key.path)
 
-        func capture(_ args: [String]) throws -> String {
-            let p = Process()
-            p.executableURL = URL(fileURLWithPath: "/usr/bin/ssh-keygen")
-            p.arguments = args
-            let out = Pipe()
-            p.standardOutput = out
-            p.standardError = out
-            try p.run()
-            let data = out.fileHandleForReading.readDataToEndOfFile()
-            p.waitUntilExit()
-            guard p.terminationStatus == 0 else {
-                throw NSError(domain: "ssh-keygen", code: Int(p.terminationStatus))
-            }
-            return String(decoding: data, as: UTF8.self)
-        }
 
         // `ssh-keygen -y` 从私钥反推公钥（含 comment）—— seed 和 pub 对不对得上，这一步就定了
         let y = try capture(["-y", "-f", key.path]).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -180,6 +165,64 @@ final class SSHTests: XCTestCase {
         // 指纹跟 `ssh-keygen -lf` 对齐
         let lf = try capture(["-lf", key.path])
         XCTAssertTrue(lf.contains(made.fingerprint), "ssh-keygen 指纹不一致：\(lf)")
+    }
+    /// 每种类型都跟系统 `ssh-keygen` 对拍：`-y` 反推公钥（含 comment）、`-lf` 指纹对齐。
+    func testGenerateAllTypesAgreeWithSSHKeygen() throws {
+        for type in SSHKey.KeyType.allCases {
+            let made = try SSHKey.generate(type, comment: "t")
+            let dir = URL(fileURLWithPath: NSTemporaryDirectory())
+                .appendingPathComponent("kl-types-\(UUID().uuidString)")
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: dir) }
+            let key = dir.appendingPathComponent("id")
+            try made.privatePEM.write(to: key)
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: key.path)
+            let y = try capture(["-y", "-f", key.path]).trimmingCharacters(in: .whitespacesAndNewlines)
+            XCTAssertEqual(y, made.publicLine, "类型 \(type.rawValue)：ssh-keygen 反推的公钥不一致")
+            let lf = try capture(["-lf", key.path])
+            XCTAssertTrue(lf.contains(made.fingerprint), "类型 \(type.rawValue) 指纹不一致：\(lf)")
+        }
+    }
+
+    /// 写进 ~/.ssh：权限 0600/0644、重名拒绝、force 才覆盖。
+    func testInstallToDotSSH() throws {
+        let home = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("kl-home-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let made = try SSHKey.generate(.ed25519, comment: "x")
+
+        let path = try SSHKey.installToDotSSH(name: "id_t", privatePEM: made.privatePEM,
+                                              publicLine: made.publicLine, home: home.path)
+        let perms = (try FileManager.default.attributesOfItem(atPath: path)[.posixPermissions] as? NSNumber)?
+            .int16Value ?? 0
+        XCTAssertEqual(perms, 0o600, "私钥必须 0600")
+        let pub = (try FileManager.default.attributesOfItem(atPath: path + ".pub")[.posixPermissions] as? NSNumber)?
+            .int16Value ?? 0
+        XCTAssertEqual(pub, 0o644)
+
+        XCTAssertThrowsError(try SSHKey.installToDotSSH(name: "id_t", privatePEM: made.privatePEM,
+                                                        publicLine: made.publicLine, home: home.path),
+                             "重名不覆盖是故意的")
+        XCTAssertNoThrow(try SSHKey.installToDotSSH(name: "id_t", privatePEM: made.privatePEM,
+                                                    publicLine: made.publicLine, force: true, home: home.path))
+    }
+
+    /// `ssh-keygen` 跑一把的输出（对拍用）。
+    private func capture(_ args: [String]) throws -> String {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/ssh-keygen")
+        p.arguments = args
+        let out = Pipe()
+        p.standardOutput = out
+        p.standardError = out
+        try p.run()
+        let data = out.fileHandleForReading.readDataToEndOfFile()
+        p.waitUntilExit()
+        guard p.terminationStatus == 0 else {
+            throw NSError(domain: "ssh-keygen", code: Int(p.terminationStatus))
+        }
+        return String(decoding: data, as: UTF8.self)
     }
 }
 

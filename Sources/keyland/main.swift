@@ -302,7 +302,7 @@ keyland — macOS 原生 SSH 密钥 / token 保管器
   keyland project add SLUG [--name 名字]         建项目
   keyland project ls                            列项目
   keyland add NAME --project SLUG [--kind token|ssh_key|secret]
-            (--value-from-env V | --value-from-file P | --stdin | --format 本地可造的种类) [--comment C]
+            (--value-from-env V | --value-from-file P | --stdin | --format 本地能造的种类) [--comment C] [--type T]
                     [--hint 指纹] [--expires YYYY-MM-DD] [--strip-trailing-newline]
                     --kind ssh_key 会当场解析私钥并自动记 SHA256 指纹（推不出就警告）
                     --format 顺带校验形状（粘贴截断当场报错，--force 才放行）；
@@ -799,9 +799,13 @@ func dispatch() throws {
             catch let e as RotationError { fail(e.description) }
             generated = true
         } else if kind == .sshKey {
-            // 不给值就现造一把 ed25519 —— "创建 SSH"的主路（`--comment` 写进 key 注释）
+            // 不给值就现造一把 —— "创建 SSH"的主路；`--type` 选类型，`--comment` 写进 key 注释
+            let typeRaw = args.flag("type") ?? "ed25519"
+            guard let type = SSHKey.KeyType(rawValue: typeRaw) else {
+                fail("type 只认 \(SSHKey.KeyType.allCases.map { $0.rawValue }.joined(separator: "/"))")
+            }
             let made: (privatePEM: Data, publicLine: String, fingerprint: String)
-            do { made = try SSHKey.generateEd25519(comment: args.flag("comment") ?? "keyland \(name)") }
+            do { made = try SSHKey.generate(type, comment: args.flag("comment") ?? "keyland \(name)") }
             catch { fail("造 key 失败：\(error)") }
             value = made.privatePEM
             generated = true
@@ -1934,8 +1938,14 @@ func dispatch() throws {
         }
 
     case "link":
-        // 一个 .app 就够了：CLI 就是 app 里那份二进制，软链到 PATH 上方便敲。
-        let dest = ((args.positional.first ?? "~/.local/bin/keyland") as NSString).expandingTildeInPath
+        // 一个 .app 就够了：CLI 就是 app 里那份二进制。不给 PATH 就自动挑目录链进 PATH
+        // （/usr/local/bin → ~/.local/bin + ~/.zshrc 幂等补行）；给 PATH 就按说的链。
+        if args.positional.isEmpty {
+            let st = CLIPath.ensure()
+            if st.ok { out(st.message) } else { fail(st.message) }
+            return
+        }
+        let dest = (args.positional.first! as NSString).expandingTildeInPath
         let me = URL(fileURLWithPath: CommandLine.arguments[0]).resolvingSymlinksInPath().path
         let fm = FileManager.default
         let exists = fm.fileExists(atPath: dest) || (try? fm.destinationOfSymbolicLink(atPath: dest)) != nil

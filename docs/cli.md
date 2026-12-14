@@ -16,7 +16,7 @@
 |---|---|
 | `keyland init` | 建目录(0700)与库、KEK 进钥匙串、铸 HTTP bearer、建 `default` 项目；幂等 |
 | `keyland status` | 数据目录 / KEK 来源 / install id / 条目数 / agent 与 `ssh.sock` 在不在 / 能签的身份 |
-| `keyland version` | `keyland 0.3.3 (schema 1)` |
+| `keyland version` | `keyland 0.3.4 (schema 1)` |
 
 ## 项目
 
@@ -89,6 +89,8 @@ keyland verify ssh --name N --pub PATH
 - `install ssh --target`：公钥装进目标机 `~/.ssh/authorized_keys`（整行去重，装过不重复写）。私钥不出本机，认证提示照常出现在终端。`--dry-run` 只打将跑的命令。
 - `verify ssh`：对三方指纹（库里记的 / 库里字节推的 / `--pub` 文件的）。`--pub` 只收文件路径。
 - `export public`：公钥行到 stdout（创建完要拿公钥、给别的机器或网页上贴）。老式 PEM 推不出就报错。
+- 造的时候能选类型：`add --kind ssh_key --type ed25519|ecdsa-p256|rsa-2048|rsa-3072|rsa-4096`（缺省 ed25519）。注意 keyland 的 ssh agent 只签 ed25519 —— 别的类型走 `~/.ssh` 文件用。
+- **装进 `~/.ssh`**：网页「装进 ~/.ssh」或菜单造 key 弹窗的「写进 ~/.ssh」（`~/.ssh/<名>` 0600 + `.pub` 0644，重名拒绝）；CLI 就是 `export ssh --dest ~/.ssh`。
 
 ## 常驻 agent
 
@@ -183,7 +185,7 @@ keyland update [--check] [--app PATH]         # 问 GitHub 有没有新版；不
 ```
 
 - **自动更新**（`update-auto`，缺省开）：`update-check` 每天查，有新版就下 zip → 对发布里 `SHA256SUMS` 的 SHA-256 → 原子换包（旧包挪 `.old-*` 兜回滚）→ 重启。关了就只通知，手动 `keyland update`。跑在 `.app` 里那份才有包可换；裸二进制用 `--app /Applications/Keyland.app` 指一个。
-- **管理页**（`/manage`，浏览器）：列表 + 过滤、建 SSH 密钥（当场给公钥行）、建 token（值只在创建那一次出现，直接进剪贴板）、删条目。写接口 `POST /api/v1/ssh-keys`、`POST /api/v1/tokens`、`POST /api/v1/ssh-keys/public`、`DELETE /api/v1/keys`，全卡 bearer；存量条目的**值**不走 HTTP（复制值还是菜单 / `keyland get`）。
+- **管理页**（`/manage`，浏览器，主界面）：列表 + 过滤、建 SSH 密钥（**可选类型**、项目/环境，当场给公钥行，可一键装进 `~/.ssh`）、建 token（值只在创建那一次出现，直接进剪贴板）、装进 `~/.ssh`、删条目。写接口 `POST /api/v1/ssh-keys`、`POST /api/v1/ssh-keys/install`、`POST /api/v1/tokens`、`POST /api/v1/ssh-keys/public`、`DELETE /api/v1/keys`，全卡 bearer；存量条目的**值**不走 HTTP（复制值还是菜单 / `keyland get`）。
 
 ## 定期 job
 

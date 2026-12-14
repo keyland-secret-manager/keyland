@@ -35,7 +35,7 @@ public struct AgentRouter {
         }
     }
 
-    public static let version = "0.3.3"
+    public static let version = "0.3.4"
 
     public let vault: Vault
     public let bearer: String
@@ -122,6 +122,8 @@ public struct AgentRouter {
             return manageCreateSSHKey(req)
         case ("POST", "/api/v1/ssh-keys/public"):
             return managePublicKey(req)
+        case ("POST", "/api/v1/ssh-keys/install"):
+            return manageInstallSSHKey(req)
         case ("POST", "/api/v1/tokens"):
             return manageCreateToken(req)
         case ("DELETE", "/api/v1/keys"):
@@ -174,8 +176,12 @@ public struct AgentRouter {
         }
         let project = body["project"]?.stringValue ?? "default"
         let env = body["env"]?.stringValue ?? Environment.default
+        let typeRaw = body["type"]?.stringValue ?? SSHKey.KeyType.ed25519.rawValue
+        guard let type = SSHKey.KeyType(rawValue: typeRaw) else {
+            return .apiError(400, "type 只认 \(SSHKey.KeyType.allCases.map { $0.rawValue }.joined(separator: "/"))")
+        }
         do {
-            let made = try SSHKey.generateEd25519(comment: body["comment"]?.stringValue ?? "keyland \(name)")
+            let made = try SSHKey.generate(type, comment: body["comment"]?.stringValue ?? "keyland \(name)")
             let item = try vault.addItem(slug: project, kind: .sshKey, name: name,
                                          value: made.privatePEM, hint: made.fingerprint,
                                          environment: env, actor: "page")
@@ -239,6 +245,30 @@ public struct AgentRouter {
         catch { return .apiError(500, "\(error)") }
     }
 
+    /// 把一把 ssh_key 写进 `~/.ssh/<name>`（0600 + `.pub` 0644）—— 网页上的「装进 ~/.ssh」走这条。
+    private func manageInstallSSHKey(_ req: HTTPRequest) -> HTTPResponse {
+        guard let body = try? JSON.parse(req.body),
+              let name = body["name"]?.stringValue, !name.isEmpty else {
+            return .apiError(400, "要 name（条目名）")
+        }
+        let project = body["project"]?.stringValue ?? "default"
+        let env = body["env"]?.stringValue ?? Environment.default
+        do {
+            guard let item = try vault.item(slug: project, name: name, kind: .sshKey, environment: env) else {
+                return .apiError(404, "没有 ssh_key \(name)")
+            }
+            let value = try vault.reveal(item: item, actor: "page")
+            let parsed = try SSHKey.parsePrivate(value)
+            guard let blob = parsed.publicKeyBlob,
+                  let line = SSHKey.publicKeyLine(blob: blob, comment: name) else {
+                return .apiError(422, "这把 key 推不出公钥（老式 PEM）")
+            }
+            let path = try SSHKey.installToDotSSH(name: name, privatePEM: value, publicLine: line,
+                                                  force: body["force"]?.boolValue ?? false)
+            return .json(200, .object(["path": .string(path), "publicKey": .string(line)]))
+        } catch let e as KeylandError { return .apiError(400, e.message) }
+        catch { return .apiError(500, "\(error)") }
+    }
     private func manageDelete(_ req: HTTPRequest) -> HTTPResponse {
         guard let body = try? JSON.parse(req.body),
               let name = body["name"]?.stringValue, !name.isEmpty else {

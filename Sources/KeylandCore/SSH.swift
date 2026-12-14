@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import Security
 
 public struct ParsedSSHKey: Sendable, Equatable {
     public enum Format: String, Sendable {
@@ -265,6 +266,179 @@ public enum SSHKey {
         let b64 = all.base64EncodedString(options: [.lineLength76Characters, .endLineWithLineFeed])
         let pem = Data("-----BEGIN OPENSSH PRIVATE KEY-----\n\(b64)\n-----END OPENSSH PRIVATE KEY-----\n".utf8)
         return (pem, publicKeyLine(blob: pubBlob, comment: comment) ?? "", fingerprintSHA256(blob: pubBlob))
+    }
+
+    /// 造 key 的类型。ed25519 是默认（现代、快、短）；ecdsa 兼容老设备；rsa 给非要不可的旧系统。
+    /// 注意：keyland 自带的 ssh agent **只签 ed25519**（DESIGN §7）——别的类型走 `~/.ssh` 文件用。
+    public enum KeyType: String, Sendable, CaseIterable {
+        case ed25519
+        case ecdsaP256 = "ecdsa-p256"
+        case rsa2048 = "rsa-2048"
+        case rsa3072 = "rsa-3072"
+        case rsa4096 = "rsa-4096"
+    }
+
+    /// 造一对 key（类型可选），直接产出 openssh-key-v1 的 PEM。全程内存，不落盘（DESIGN §5）。
+    /// 每种类型都拿 `ssh-keygen -y/-lf` 对拍过（测试里）；布局照 `sshkey.c` 的私钥段反着写。
+    public static func generate(_ type: KeyType = .ed25519, comment: String = "")
+        throws -> (privatePEM: Data, publicLine: String, fingerprint: String) {
+        switch type {
+        case .ed25519:
+            return generateEd25519(comment: comment)
+        case .ecdsaP256:
+            return try generateECDSAP256(comment: comment)
+        case .rsa2048:
+            return try generateRSA(bits: 2048, comment: comment)
+        case .rsa3072:
+            return try generateRSA(bits: 3072, comment: comment)
+        case .rsa4096:
+            return try generateRSA(bits: 4096, comment: comment)
+        }
+    }
+
+    /// ecdsa-sha2-nistp256。私钥段：keytype、curve 名、Q（65B 未压缩点）、mpint d。
+    static func generateECDSAP256(comment: String) throws
+        -> (privatePEM: Data, publicLine: String, fingerprint: String) {
+        let priv = P256.Signing.PrivateKey()
+        let q = priv.publicKey.x963Representation   // 04‖X‖Y，65 B
+        let d = priv.rawRepresentation              // 32 B
+
+        let keytype = Data("ecdsa-sha2-nistp256".utf8)
+        let curve = Data("nistp256".utf8)
+        let pubBlob = str(keytype) + str(curve) + str(q)
+
+        let check = UInt32.random(in: .min ... .max)
+        var sec = u32(check) + u32(check)
+        sec += str(keytype) + str(curve) + str(q) + mpint(d) + str(Data(comment.utf8))
+        sec = pad8(sec)
+        return wrap(privateSection: sec, pubBlob: pubBlob, comment: comment)
+    }
+
+    /// ssh-rsa。私钥段的 mpint 顺序是 n、e、d、iqmp、p、q（`sshkey.c` 的 `sshkey_rsa_private_serialize`）。
+    /// 材料从 SecKey 的 PKCS#1 DER 里挖 —— CryptoKit 没有 RSA。
+    static func generateRSA(bits: Int, comment: String) throws
+        -> (privatePEM: Data, publicLine: String, fingerprint: String) {
+        let attrs: [String: Any] = [
+            kSecAttrKeyType as String: kSecAttrKeyTypeRSA,
+            kSecAttrKeySizeInBits as String: bits,
+            kSecAttrIsPermanent as String: false,
+        ]
+        var err: Unmanaged<CFError>?
+        guard let key = SecKeyCreateRandomKey(attrs as CFDictionary, &err) else {
+            throw KeylandError("造 RSA-\(bits) 失败：\(err?.takeRetainedValue().localizedDescription ?? "?")")
+        }
+        guard let der = SecKeyCopyExternalRepresentation(key, &err) as Data? else {
+            throw KeylandError("取不出 RSA 材料：\(err?.takeRetainedValue().localizedDescription ?? "?")")
+        }
+        let r = try parsePKCS1RSA(der)
+        let pubBlob = str(Data("ssh-rsa".utf8)) + mpint(r.e) + mpint(r.n)
+
+        let check = UInt32.random(in: .min ... .max)
+        var sec = u32(check) + u32(check)
+        sec += str(Data("ssh-rsa".utf8))
+        sec += mpint(r.n) + mpint(r.e) + mpint(r.d) + mpint(r.qInv) + mpint(r.p) + mpint(r.q)
+        sec += str(Data(comment.utf8))
+        sec = pad8(sec)
+        return wrap(privateSection: sec, pubBlob: pubBlob, comment: comment)
+    }
+
+    /// PKCS#1 `RSAPrivateKey`（SEQUENCE 里 9 个 INTEGER）：version, n, e, d, p, q, dp, dq, qInv。
+    struct RSAMaterial { let n, e, d, p, q, qInv: Data }
+    static func parsePKCS1RSA(_ der: Data) throws -> RSAMaterial {
+        var idx = der.startIndex
+        func byte() throws -> UInt8 {
+            guard idx < der.endIndex else { throw KeylandError("RSA DER 截断") }
+            defer { idx = der.index(after: idx) }
+            return der[idx]
+        }
+        func take(_ n: Int) throws -> Data {
+            guard der.distance(from: idx, to: der.endIndex) >= n else { throw KeylandError("RSA DER 截断") }
+            let end = der.index(idx, offsetBy: n)
+            defer { idx = end }
+            return der[idx..<end]
+        }
+        func len() throws -> Int {
+            var b = Int(try byte())
+            if b & 0x80 != 0 {
+                let count = b & 0x7f
+                guard count <= 4 else { throw KeylandError("RSA DER 长度太怪") }
+                b = 0
+                for _ in 0..<count { b = (b << 8) | Int(try byte()) }
+            }
+            return b
+        }
+        func integer() throws -> Data {
+            guard try byte() == 0x02 else { throw KeylandError("RSA DER 不是 INTEGER") }
+            let v = try take(try len())
+            // 去掉符号位补的 0x00，回到正整数的最短表示
+            var out = v
+            while out.count > 1 && out.first == 0 { out = out.dropFirst() }
+            return Data(out)
+        }
+        guard try byte() == 0x30 else { throw KeylandError("RSA DER 不是 SEQUENCE") }
+        _ = try len()
+        _ = try integer()   // version (0)
+        let n = try integer(), e = try integer(), d = try integer()
+        let p = try integer(), q = try integer()
+        _ = try integer()   // dp
+        _ = try integer()   // dq
+        let qInv = try integer()
+        return RSAMaterial(n: n, e: e, d: d, p: p, q: q, qInv: qInv)
+    }
+
+    /// 三种类型共用的收尾：外面那层 openssh-key-v1 壳 + PEM 头。
+    static func wrap(privateSection: Data, pubBlob: Data, comment: String)
+        -> (privatePEM: Data, publicLine: String, fingerprint: String) {
+        var all = magic + str(Data("none".utf8)) + str(Data("none".utf8)) + str(Data())
+        all += u32(1) + str(pubBlob) + str(privateSection)
+        let b64 = all.base64EncodedString(options: [.lineLength76Characters, .endLineWithLineFeed])
+        let pem = Data("-----BEGIN OPENSSH PRIVATE KEY-----\n\(b64)\n-----END OPENSSH PRIVATE KEY-----\n".utf8)
+        return (pem, publicKeyLine(blob: pubBlob, comment: comment) ?? "", fingerprintSHA256(blob: pubBlob))
+    }
+
+    static func u32(_ v: UInt32) -> Data {
+        var be = v.bigEndian
+        return Data(bytes: &be, count: 4)
+    }
+    static func str(_ d: Data) -> Data { u32(UInt32(d.count)) + d }
+
+    /// ssh 的 mpint：最短大端正整数表示，高位是 1 就补 0x00。
+    static func mpint(_ d: Data) -> Data {
+        var v = Data(d)
+        while v.count > 1 && v.first == 0 { v = v.dropFirst() }
+        if let first = v.first, first & 0x80 != 0 { v = Data([0]) + v }
+        return str(v)
+    }
+
+    /// 私钥段填充到 8 的倍数：1,2,3,…（255 后回 0）。
+    static func pad8(_ sec: Data) -> Data {
+        var out = sec
+        var pad: UInt8 = 1
+        while out.count % 8 != 0 { out.append(pad); pad = pad &+ 1 }
+        return out
+    }
+
+    /// 把一把 key 写进 `~/.ssh/<name>`（0600）+ `<name>.pub`（0644）。已存在就拒绝（`force` 才覆盖）。
+    /// 返回私钥路径。这是"生成完要能直接 ssh 用"的那一步。
+    @discardableResult
+    public static func installToDotSSH(name: String, privatePEM: Data, publicLine: String,
+                                       force: Bool = false,
+                                       home: String = NSHomeDirectory()) throws -> String {
+        let fm = FileManager.default
+        let dir = (home as NSString).appendingPathComponent(".ssh")
+        if !fm.fileExists(atPath: dir) {
+            try fm.createDirectory(atPath: dir, withIntermediateDirectories: true,
+                                   attributes: [.posixPermissions: 0o700])
+        }
+        let keyPath = (dir as NSString).appendingPathComponent(name)
+        guard !fm.fileExists(atPath: keyPath) || force else {
+            throw KeylandError("~/.ssh/\(name) 已存在 —— 换个名字或 force 覆盖")
+        }
+        try privatePEM.write(to: URL(fileURLWithPath: keyPath))
+        try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: keyPath)
+        try Data((publicLine + "\n").utf8).write(to: URL(fileURLWithPath: keyPath + ".pub"))
+        try fm.setAttributes([.posixPermissions: 0o644], ofItemAtPath: keyPath + ".pub")
+        return keyPath
     }
     /// OpenSSH 风格指纹：`SHA256:` + base64(sha256(blob))，去掉 padding（与 `ssh-keygen -lf` 一致）。
     public static func fingerprintSHA256(blob: Data) -> String {
