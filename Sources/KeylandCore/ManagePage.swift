@@ -38,6 +38,7 @@ public enum ManagePage {
   form.card summary { cursor: pointer; color: gray; font-size: .85rem; }
   code { background: color-mix(in srgb, gray 18%, transparent); padding: .1rem .35rem; border-radius: 5px; }
   .value-out { width: 100%; font-family: ui-monospace, monospace; }
+  .hi td { background: color-mix(in srgb, #6a9 22%, transparent); }
 </style>
 <h1>keyland 管理 <small id="who"></small></h1>
 
@@ -380,6 +381,15 @@ public enum ManagePage {
     } catch (e) { toast('更新失败：' + e.message); }
   }
 
+  // 管理页深链：#item=名字 → 滚到那行并高亮（菜单 ssh 子项「在管理页打开」用它）
+  function highlight(retry = 3) {
+    const name = new URLSearchParams(location.hash.slice(1)).get('item');
+    if (!name) return;
+    const tr = [...document.querySelectorAll('#rows tr')].find(r => r.cells[0]?.textContent === name);
+    if (tr) { tr.classList.add('hi'); tr.scrollIntoView({ block: 'center' }); }
+    else if (retry > 0) setTimeout(() => highlight(retry - 1), 250);
+  }
+  highlight();
   document.getElementById('q').addEventListener('input', load);
   loadFormats();
   load();

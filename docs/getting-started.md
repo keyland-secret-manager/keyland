@@ -18,7 +18,7 @@ xattr -dr com.apple.quarantine ~/Applications/Keyland.app   # ad-hoc 签名、�
 git clone https://github.com/keyland-secret-manager/keyland && cd keyland
 swift build -c release
 mkdir -p ~/bin && cp .build/release/keyland ~/bin/keyland
-keyland version                    # keyland 0.3.7 (schema 1)
+keyland version                    # keyland 0.3.8 (schema 1)
 ```
 
 macOS 14+，没有 brew formula。没签名没公证 ⇒ 每次重新编译钥匙串都会重新弹一次授权（[security-model.md](security-model.md) 的「编译与签名」有处置办法）。

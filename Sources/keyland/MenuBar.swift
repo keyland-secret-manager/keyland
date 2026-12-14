@@ -84,12 +84,14 @@ final class MenuBarController: NSObject, NSMenuDelegate, NSSearchFieldDelegate, 
         if let url = Bundle.main.url(forResource: "MenuBarIcon", withExtension: "png"),
            let img = NSImage(contentsOf: url) {
             img.isTemplate = true
-            img.size = NSSize(width: 18, height: 18)
+            img.size = NSSize(width: 22, height: 22) // 原来 18pt，用户嫌比别家小 —— 大一码
+            item.button?.imageScaling = .scaleProportionallyUpOrDown
             item.button?.image = img
-            statusIconSource = "MenuBarIcon.png（template，18pt）"
-        } else if let img = NSImage(systemSymbolName: "key.horizontal.fill", accessibilityDescription: "keyland") {
+            statusIconSource = "MenuBarIcon.png（template，放大 1.35×）"
+        } else if let base = NSImage(systemSymbolName: "key.horizontal.fill", accessibilityDescription: "keyland"),
+                  let img = base.withSymbolConfiguration(.init(pointSize: 15, weight: .semibold)) {
             item.button?.image = img
-            statusIconSource = "SF Symbol key.horizontal.fill（没有 bundle Resources：裸二进制里正常）"
+            statusIconSource = "SF Symbol key.horizontal.fill 15pt/semibold（没有 bundle Resources：裸二进制里正常）"
         } else {
             item.button?.title = "⚿"   // 老系统上没这个 symbol 时的兜底
             statusIconSource = "⚿ 字符"
@@ -134,7 +136,12 @@ final class MenuBarController: NSObject, NSMenuDelegate, NSSearchFieldDelegate, 
         guard let menu = statusItem?.menu else { return false }
         for (i, it) in menu.items.enumerated() {
             if (it.representedObject as? RowTag)?.name == name {
-                menu.performActionForItem(at: i)
+                // ssh 行是二级菜单 —— 点"复制公钥"（子项第一个）就是最常用的那下
+                if let sub = it.submenu {
+                    if !sub.items.isEmpty { sub.performActionForItem(at: 0) }
+                } else {
+                    menu.performActionForItem(at: i)
+                }
                 return true
             }
         }
@@ -370,6 +377,29 @@ final class MenuBarController: NSObject, NSMenuDelegate, NSSearchFieldDelegate, 
         // 过期条目加个记号：颜色在深浅色菜单里不一定显眼，形状才有把握看见
         if row.expiry == .expired { it.image = symbol("exclamationmark.triangle.fill", NSColor.systemRed) }
         else if row.expiry == .dueSoon { it.image = symbol("clock", NSColor.secondaryLabelColor) }
+        // ssh 行 = 二级菜单：复制公钥是主用途；私钥明说"慎"；装进 ~/.ssh / 公钥进 iCloud / 管理页一键到位。
+        if row.kind == .sshKey {
+            it.action = nil
+            let sub = NSMenu()
+            sub.autoenablesItems = false
+            let entries: [(String, Selector)] = [
+                ("复制公钥", #selector(copyPublicOf(_:))),
+                ("装进 ~/.ssh", #selector(installToDotSSHRow(_:))),
+                ("公钥进 iCloud", #selector(installToICloudRow(_:))),
+                ("复制私钥（慎）", #selector(copyValue(_:))),
+                ("分享私钥文件（AirDrop 等）…", #selector(sharePrivateRow(_:))),
+                ("分享公钥…", #selector(sharePublicRow(_:))),
+                ("在管理页打开", #selector(openInManage(_:))),
+                ("删除…", #selector(deleteRow(_:))),
+            ]
+            for (t, sel) in entries {
+                let mi = NSMenuItem(title: t, action: sel, keyEquivalent: "")
+                mi.target = self
+                mi.representedObject = RowTag(id: row.id, name: row.name)
+                sub.addItem(mi)
+            }
+            it.submenu = sub
+        }
         return it
     }
 
@@ -439,35 +469,48 @@ final class MenuBarController: NSObject, NSMenuDelegate, NSSearchFieldDelegate, 
     // 公钥是公开材料，文本直接进分享面板；**私钥只分享导出的文件**，而且两步确认 ——
     // 明文贴进分享面板就是贴进对方应用的剪贴板历史，收不回来。
 
-    /// 一行条目 = 主行走复制 + （ssh_key 再来一条 ⌥ 备选走分享）。
+    /// 一行条目 = 主行走复制；ssh_key 行自带二级菜单（⌥ 备选那套撤了，功能都进子菜单）。
     private func addRow(_ row: MenuRow, to menu: NSMenu) {
         menu.addItem(rowItem(row))
-        if row.kind == .sshKey { menu.addItem(shareItem(row)) }
     }
 
-    private func shareItem(_ row: MenuRow) -> NSMenuItem {
-        let it = NSMenuItem(title: "分享 \(row.name)…", action: #selector(shareValue(_:)), keyEquivalent: "")
-        it.target = self
-        it.representedObject = RowTag(id: row.id, name: row.name)
-        it.isAlternate = true
-        it.keyEquivalentModifierMask = [.option]
-        it.toolTip = "按住 ⌥ 点这一行：分享公钥文本，或者（要确认）私钥文件"
-        return it
-    }
-
-    @objc private func shareValue(_ sender: NSMenuItem) {
+    /// 子菜单「分享公钥…」：公钥是公开材料，直接走分享面板（AirDrop / 备忘录 / 别的应用）。
+    @objc private func sharePublicRow(_ sender: NSMenuItem) {
         guard let tag = sender.representedObject as? RowTag else { return }
         statusItem?.menu?.cancelTracking()   // 菜单的模态跟踪里弹面板会死锁
+        sharePublic(tag)
+    }
+
+    /// 子菜单「分享私钥文件…」：一确认就走分享面板 —— **初衷就在这**：造完一把 key，
+    /// AirDrop 给手机上 moshi / Shellfish 这类客户端直接导入。
+    @objc private func sharePrivateRow(_ sender: NSMenuItem) {
+        guard let tag = sender.representedObject as? RowTag else { return }
+        statusItem?.menu?.cancelTracking()
+        confirmAndSharePrivate(tag)
+    }
+
+    /// 子菜单「删除…」：确认后删条目（旧值进 item_history 供审计）。
+    @objc private func deleteRow(_ sender: NSMenuItem) {
+        guard let tag = sender.representedObject as? RowTag else { return }
+        statusItem?.menu?.cancelTracking()
         let alert = NSAlert()
-        alert.messageText = "分享 \(tag.name)"
-        alert.informativeText = "公钥是公开材料，随便分享。私钥离开 keyland 之后就归对方管 —— 只分享导出的文件，不贴明文。"
-        alert.addButton(withTitle: "公钥（文本）")
-        alert.addButton(withTitle: "私钥（文件…）")
-        alert.addButton(withTitle: "取消")
-        switch alert.runModal() {
-        case .alertFirstButtonReturn: sharePublic(tag)
-        case .alertSecondButtonReturn: confirmAndSharePrivate(tag)
-        default: break
+        alert.messageText = "删除 \(tag.name)？"
+        alert.informativeText = "不可恢复（旧值进 item_history 供审计）。真要删就确认。"
+        alert.addButton(withTitle: "删")
+        alert.addButton(withTitle: "算了")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        let out: Result<Void, Error> = service.onWork {
+            do {
+                guard let item = try vault.item(id: tag.id) else { return .success(()) }
+                try vault.delete(item: item, actor: "menu")
+                return .success(())
+            } catch { return .failure(error) }
+        }
+        switch out {
+        case .failure(let e): complain("没删掉：\(e)")
+        case .success:
+            flash("删了 \(tag.name)")
+            if let menu = statusItem?.menu { populate(menu) }
         }
     }
 
@@ -496,8 +539,8 @@ final class MenuBarController: NSObject, NSMenuDelegate, NSSearchFieldDelegate, 
     private func confirmAndSharePrivate(_ tag: RowTag) {
         let alert = NSAlert()
         alert.messageText = "把 \(tag.name) 的私钥文件交给别的应用？"
-        alert.informativeText = "分享出去的是这把钥匙的副本（0600 的临时文件），1Password / Secretive 那类应用会收进自己的库"
-            + " —— 从那一刻起那份副本归它管，keyland 收不回。公钥不需要这一步。"
+        alert.informativeText = "分享出去的是这把钥匙的副本（0600 的临时文件）：AirDrop 给手机上 moshi / Shellfish 这类客户端导入，"
+            + "或 1Password / Secretive 收进自己的库 —— 从那一刻起那份副本归对方管，keyland 收不回。公钥不需要这一步。"
         alert.addButton(withTitle: "分享私钥文件")
         alert.addButton(withTitle: "算了")
         guard alert.runModal() == .alertFirstButtonReturn else { return }
@@ -662,6 +705,91 @@ final class MenuBarController: NSObject, NSMenuDelegate, NSSearchFieldDelegate, 
         }
     }
 
+    // MARK: - ssh 行二级菜单的动作
+
+    @objc private func copyPublicOf(_ sender: NSMenuItem) {
+        guard let tag = sender.representedObject as? RowTag else { return }
+        let out: Result<String, Error> = service.onWork {
+            do {
+                guard let item = try vault.item(id: tag.id) else { throw KeylandError("条目不在了：\(tag.name)") }
+                let value = try vault.reveal(item: item, actor: "menu")
+                let parsed = try SSHKey.parsePrivate(value)
+                guard let blob = parsed.publicKeyBlob,
+                      let line = SSHKey.publicKeyLine(blob: blob, comment: tag.name) else {
+                    throw KeylandError("这把 key 推不出公钥（老式 PEM）")
+                }
+                return .success(line)
+            } catch { return .failure(error) }
+        }
+        switch out {
+        case .failure(let e): complain("公钥没拿到：\(e)")
+        case .success(let line): publish(Data(line.utf8), label: "公钥 \(tag.name)")
+        }
+    }
+
+    @objc private func installToDotSSHRow(_ sender: NSMenuItem) {
+        guard let tag = sender.representedObject as? RowTag else { return }
+        statusItem?.menu?.cancelTracking()
+        let out: Result<String, Error> = service.onWork {
+            do {
+                guard let item = try vault.item(id: tag.id) else { throw KeylandError("条目不在了：\(tag.name)") }
+                let value = try vault.reveal(item: item, actor: "menu")
+                let parsed = try SSHKey.parsePrivate(value)
+                guard let blob = parsed.publicKeyBlob,
+                      let line = SSHKey.publicKeyLine(blob: blob, comment: tag.name) else {
+                    throw KeylandError("这把 key 推不出公钥（老式 PEM）")
+                }
+                return .success(try SSHKey.installToDotSSH(name: tag.name, privatePEM: value, publicLine: line))
+            } catch { return .failure(error) }
+        }
+        switch out {
+        case .failure(let e): complain("没装进 ~/.ssh：\(e)")
+        case .success(let path): flash("装进 ~/.ssh 了：\(path)（公钥在 \(path).pub）")
+        }
+    }
+
+    @objc private func installToICloudRow(_ sender: NSMenuItem) {
+        guard let tag = sender.representedObject as? RowTag else { return }
+        statusItem?.menu?.cancelTracking()
+        let out: Result<String, Error> = service.onWork {
+            do {
+                guard let item = try vault.item(id: tag.id) else { throw KeylandError("条目不在了：\(tag.name)") }
+                let value = try vault.reveal(item: item, actor: "menu")
+                let parsed = try SSHKey.parsePrivate(value)
+                guard let blob = parsed.publicKeyBlob,
+                      let line = SSHKey.publicKeyLine(blob: blob, comment: tag.name) else {
+                    throw KeylandError("这把 key 推不出公钥（老式 PEM）")
+                }
+                return .success(try SSHKey.installPublicToICloud(name: tag.name, publicLine: line))
+            } catch { return .failure(error) }
+        }
+        switch out {
+        case .failure(let e): complain("公钥没进 iCloud：\(e)")
+        case .success(let path): flash("公钥进 iCloud 了：\(path)")
+        }
+    }
+
+    @objc private func openInManage(_ sender: NSMenuItem) {
+        guard let tag = sender.representedObject as? RowTag else { return }
+        statusItem?.menu?.cancelTracking()
+        let got: Result<String, Error> = service.onWork {
+            do {
+                let port = service.boundPort
+                guard port > 0 else { throw KeylandError("agent 没在跑") }
+                guard let bearer = try vault.apiBearer(), !bearer.isEmpty else {
+                    throw KeylandError("没有 bearer（keyland init）")
+                }
+                let name = tag.name.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? tag.name
+                return .success("http://127.0.0.1:\(port)/manage#token=\(bearer)&item=\(name)")
+            } catch { return .failure(error) }
+        }
+        switch got {
+        case .failure(let e): complain("管理页开不了：\(e)")
+        case .success(let url):
+            if let u = URL(string: url) { NSWorkspace.shared.open(u) }
+        }
+    }
+
     /// NSPasteboard 没有"到点自动清"这件事，只能自己定时。判 `changeCount` 是必须的：
     /// 用户在这期间复制了别的东西，我们把人家的心血清掉，比不清更糟。
     private func publish(_ value: Data, label: String) {
@@ -686,16 +814,13 @@ final class MenuBarController: NSObject, NSMenuDelegate, NSSearchFieldDelegate, 
             + (copyTTL > 0 ? "，\(copyTTL) 秒后清掉剪贴板" : "") + "）")
     }
 
-    /// 菜单栏没有窗口，能用的反馈就两样：图标上打个勾 + 日志。
-    /// 系统通知要到 M4 的定期 job 那块一起做 —— `UNUserNotificationCenter` 硬要 bundle id（§6.2），
-    /// 复制这个动作发生在裸二进制里，弹不出来，不如不打这个脸。
+    /// 复制/操作反馈：走**系统通知**（早先在图标上打 ✓ —— 用户不要托盘里塞提示，还多个白点）。
+    /// 裸二进制没 bundle id 发不出通知时 PrintNotifier 落日志；图标不再动。
     private func flash(_ message: String) {
         NSLog("keyland: %@", message)
-        guard let button = statusItem?.button else { return }
-        button.title = "✓"
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
-            self?.statusItem?.button?.title = ""
-        }
+        let notifier: any Notifier = CenterNotifier.available ? CenterNotifier() : PrintNotifier()
+        notifier.deliver([NotificationRequest(id: "notify:menu:\(UUID().uuidString)",
+                                              title: "keyland", body: message)])
     }
 
     private func complain(_ message: String) {
