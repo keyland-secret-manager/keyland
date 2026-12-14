@@ -127,7 +127,7 @@ public struct PluginManifest: Sendable, Equatable {
     /// 秒。1...300，缺省 20。
     public let timeout: Int
 
-    public static let hookNames: [String] = ["install", "health"]
+    public static let hookNames: [String] = ["install", "health", "generate"]
     public static let defaultTimeout = 20
 }
 
@@ -337,6 +337,20 @@ public struct PluginRunner: Sendable {
             return p
         }
         return nil
+    }
+
+    /// 生成方案（`generate` 钩子）：方案本身走插件 —— 内置的 Tokens 只是常见几种。
+    /// 脚本回 `{"value":"…"}`；manifest 的 `formats` 声明它管哪些方案（声明了才出现在下拉里）。
+    public func generate(format: String) throws -> String {
+        guard let plugin = plugin(format: format, hook: "generate") else {
+            throw KeylandError("没有插件提供生成方案 \(format)（插件要声明 generate 钩子 + formats）")
+        }
+        let payload: JSONValue = .object(["hook": .string("generate"), "format": .string(format)])
+        let reply = try invoke(plugin: plugin, hook: "generate", payload: payload)
+        guard let v = reply["value"]?.stringValue, !v.isEmpty else {
+            throw KeylandError("插件 \(plugin.manifest.name) 的 generate 钩子没回 {\"value\":\"…\"}")
+        }
+        return v
     }
 
     /// 申请 / 续期步骤。没装插件 ⇒ 默认步骤（不抛：默认步骤本来就是正路）。

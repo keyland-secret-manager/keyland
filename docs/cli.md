@@ -16,7 +16,7 @@
 |---|---|
 | `keyland init` | 建目录(0700)与库、KEK 进钥匙串、铸 HTTP bearer、建 `default` 项目；幂等 |
 | `keyland status` | 数据目录 / KEK 来源 / install id / 条目数 / agent 与 `ssh.sock` 在不在 / 能签的身份 |
-| `keyland version` | `keyland 0.3.4 (schema 1)` |
+| `keyland version` | `keyland 0.3.5 (schema 1)` |
 
 ## 项目
 
@@ -185,7 +185,8 @@ keyland update [--check] [--app PATH]         # 问 GitHub 有没有新版；不
 ```
 
 - **自动更新**（`update-auto`，缺省开）：`update-check` 每天查，有新版就下 zip → 对发布里 `SHA256SUMS` 的 SHA-256 → 原子换包（旧包挪 `.old-*` 兜回滚）→ 重启。关了就只通知，手动 `keyland update`。跑在 `.app` 里那份才有包可换；裸二进制用 `--app /Applications/Keyland.app` 指一个。
-- **管理页**（`/manage`，浏览器，主界面）：列表 + 过滤、建 SSH 密钥（**可选类型**、项目/环境，当场给公钥行，可一键装进 `~/.ssh`）、建 token（值只在创建那一次出现，直接进剪贴板）、装进 `~/.ssh`、删条目。写接口 `POST /api/v1/ssh-keys`、`POST /api/v1/ssh-keys/install`、`POST /api/v1/tokens`、`POST /api/v1/ssh-keys/public`、`DELETE /api/v1/keys`，全卡 bearer；存量条目的**值**不走 HTTP（复制值还是菜单 / `keyland get`）。
+- **管理页**（`/manage`，浏览器，主界面）：列表 + 过滤、建 SSH 密钥（可选类型/过期，当场给公钥行，可一键装进 `~/.ssh`）、建 token（**生成方案下拉 + 过期时间**，值只在创建那一次出现，直接进剪贴板 —— 剪贴板失败有兜底：始终显示出来手选）、装进 `~/.ssh`、删条目。项目/环境收进"位置"折叠（默认 `default/dev`）。写接口 `POST /api/v1/ssh-keys`、`POST /api/v1/ssh-keys/install`、`POST /api/v1/tokens`、`POST /api/v1/ssh-keys/public`、`DELETE /api/v1/keys`、`GET /api/v1/formats`（生成方案列表），全卡 bearer；存量条目的**值**不走 HTTP（复制值还是菜单 / `keyland get`）。
+- **生成方案走插件**：内置只留常见几种（`hex32` / `base64url32` / `base62-40` / `github-webhook` 等，`keyland gen ls` 看全）；插件声明 `generate` 钩子（脚本回 `{"value":"…"}`）+ `formats` 就出现在下拉里，自定义方案不改代码。内置同名的优先（插件管自己的方案）。
 
 ## 定期 job
 

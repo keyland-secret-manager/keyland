@@ -35,7 +35,7 @@ public struct AgentRouter {
         }
     }
 
-    public static let version = "0.3.4"
+    public static let version = "0.3.5"
 
     public let vault: Vault
     public let bearer: String
@@ -128,6 +128,8 @@ public struct AgentRouter {
             return manageCreateToken(req)
         case ("DELETE", "/api/v1/keys"):
             return manageDelete(req)
+        case ("GET", "/api/v1/formats"):
+            return manageFormats()
         default:
             break
         }
@@ -180,11 +182,20 @@ public struct AgentRouter {
         guard let type = SSHKey.KeyType(rawValue: typeRaw) else {
             return .apiError(400, "type 只认 \(SSHKey.KeyType.allCases.map { $0.rawValue }.joined(separator: "/"))")
         }
+        var expiresAt: Int?
+        if let e = body["expires"]?.stringValue, !e.isEmpty {
+            guard let ts = Util.parseLocalDate(e) else {
+                return .apiError(400, "expires 要 YYYY-MM-DD，例 2027-01-31")
+            }
+            expiresAt = ts
+        } else if let ts = body["expiresAt"]?.intValue {
+            expiresAt = ts
+        }
         do {
             let made = try SSHKey.generate(type, comment: body["comment"]?.stringValue ?? "keyland \(name)")
             let item = try vault.addItem(slug: project, kind: .sshKey, name: name,
                                          value: made.privatePEM, hint: made.fingerprint,
-                                         environment: env, actor: "page")
+                                         expiresAt: expiresAt, environment: env, actor: "page")
             return .json(201, .object([
                 "name": .string(name),
                 "fingerprint": .string(made.fingerprint),
@@ -203,15 +214,25 @@ public struct AgentRouter {
         let project = body["project"]?.stringValue ?? "default"
         let env = body["env"]?.stringValue ?? Environment.default
         let formatID = body["format"]?.stringValue ?? "hex32"
-        guard let f = Tokens.find(formatID), f.make != nil else {
-            return .apiError(400, "format 本地造不出来：\(formatID)（keyland gen ls 看有哪些）")
+        var expiresAt: Int?
+        if let e = body["expires"]?.stringValue, !e.isEmpty {
+            guard let ts = Util.parseLocalDate(e) else {
+                return .apiError(400, "expires 要 YYYY-MM-DD，例 2027-01-31")
+            }
+            expiresAt = ts
+        } else if let ts = body["expiresAt"]?.intValue {
+            expiresAt = ts
         }
         do {
-            let value = try Tokens.generate(as: f.id)
-            let hint = f.hint(value)
+            // 生成方案：内置 Tokens 优先，插件的 `generate` 钩子兜底 —— 方案本身走插件
+            let runner = PluginRunner(plugins: Plugins.discover(paths: vault.paths))
+            let value: String
+            do { value = try SchemeGen.generate(formatID, runner: runner) }
+            catch let e as KeylandError { return .apiError(400, e.message) }
+            let hint = Tokens.find(formatID)?.hint(value)
             let item = try vault.addItem(slug: project, kind: .token, name: name,
                                          value: Data(value.utf8), hint: hint,
-                                         environment: env, actor: "page")
+                                         expiresAt: expiresAt, environment: env, actor: "page")
             // 值的出口只有这一次（创建响应）；存量值不走 HTTP —— 那是菜单/CLI 的线
             return .json(201, .object([
                 "name": .string(name),
@@ -269,6 +290,15 @@ public struct AgentRouter {
         } catch let e as KeylandError { return .apiError(400, e.message) }
         catch { return .apiError(500, "\(error)") }
     }
+    /// 生成方案列表（页面的下拉）：内置能造的 + 插件 `generate` 钩子声明的。
+    private func manageFormats() -> HTTPResponse {
+        let runner = PluginRunner(plugins: Plugins.discover(paths: vault.paths))
+        let list = SchemeGen.list(runner: runner)
+        return .json(200, .object(["formats": .array(list.map {
+            .object(["id": .string($0.id), "label": .string($0.label), "source": .string($0.source)])
+        })]))
+    }
+
     private func manageDelete(_ req: HTTPRequest) -> HTTPResponse {
         guard let body = try? JSON.parse(req.body),
               let name = body["name"]?.stringValue, !name.isEmpty else {

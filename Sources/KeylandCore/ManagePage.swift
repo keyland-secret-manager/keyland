@@ -3,8 +3,10 @@ import Foundation
 /// `GET /manage` 出的管理页。内嵌在二进制里（没有静态目录这回事），打开时带 `#token=…`
 /// （`keyland ui page` 会拼好）—— token 只活在 fragment 与 sessionStorage，不进 localStorage。
 ///
-/// 页面是主界面（用户原话："搞个网页就是因为走命令麻烦"）：造 ssh key 能选**类型/项目/环境**，
-/// 造完/存量都能**装进 ~/.ssh**；token 现造现进剪贴板。存量条目的**值**不在这页上（复制值走菜单/CLI）。
+/// 页面是主界面（用户原话："搞个网页就是因为走命令麻烦"）：造 ssh key 选类型/过期，
+/// 造 token 选**生成方案**（下拉来自 `/api/v1/formats`：内置 + 插件的 `generate` 钩子）与过期，
+/// 项目/环境收进"位置"折叠（默认 default/dev）。剪贴板写入**必有兜底**（浏览器权限/兼容都可能
+/// 拦）：clipboard API → execCommand → 显示出来手选。值的出口只有创建那一次。
 public enum ManagePage {
     public static let html = """
 <!doctype html>
@@ -24,15 +26,18 @@ public enum ManagePage {
   .row-actions { white-space: nowrap; }
   .ok { color: #2a2; } .err { color: #c33; }
   #toast { position: fixed; bottom: 1rem; left: 50%; transform: translateX(-50%); background: #333; color: #fff;
-           padding: .55rem 1rem; border-radius: 10px; opacity: 0; transition: opacity .25s; }
+           padding: .55rem 1rem; border-radius: 10px; opacity: 0; transition: opacity .25s; max-width: 80vw; }
   #toast.show { opacity: 1; }
   .toolbar { display: flex; gap: .5rem; flex-wrap: wrap; margin-top: 1rem; align-items: center; }
   form.card { border: 1px solid color-mix(in srgb, gray 40%, transparent); border-radius: 12px; padding: .8rem 1rem; margin-top: .8rem; }
   form.card label { display: inline-flex; flex-direction: column; gap: .15rem; font-size: .85rem; color: gray; margin-right: .8rem; margin-bottom: .4rem; }
+  form.card details { margin: .2rem 0 .6rem; }
+  form.card summary { cursor: pointer; color: gray; font-size: .85rem; }
   code { background: color-mix(in srgb, gray 18%, transparent); padding: .1rem .35rem; border-radius: 5px; }
+  .value-out { width: 100%; font-family: ui-monospace, monospace; }
 </style>
 <h1>keyland 管理 <small id="who"></small></h1>
-<p class="muted">造密钥（可选类型）/ 造 token / 装进 <code>~/.ssh</code> / 删条目。存量条目的<strong>值</strong>不在这页上 —— 复制值用菜单栏或 <code>keyland get</code>。</p>
+<p class="muted">造密钥（选类型）/ 造 token（选生成方案）/ 装进 <code>~/.ssh</code> / 删条目。存量条目的<strong>值</strong>不在这页上 —— 复制值用菜单栏或 <code>keyland get</code>。</p>
 <div class="toolbar">
   <input id="q" placeholder="过滤名字 / 项目 / 提示" size="24">
   <button onclick="show('ssh-form')">＋ SSH 密钥</button>
@@ -51,19 +56,28 @@ public enum ManagePage {
       <option value="rsa-4096">rsa-4096</option>
     </select>
   </label>
-  <label>项目 <input id="ssh-project" value="default" size="10"></label>
-  <label>环境 <input id="ssh-env" value="dev" size="8"></label>
+  <label>过期（可空）<input type="date" id="ssh-expires"></label>
   <label>注释 <input id="ssh-comment" placeholder="keyland 名字（可空）" size="18"></label>
   <label><span>造完顺手装进 ~/.ssh</span> <input type="checkbox" id="ssh-install" checked></label>
+  <details><summary>位置（项目 / 环境，默认 default / dev）</summary>
+    <label>项目 <input id="ssh-project" value="default" size="10"></label>
+    <label>环境 <input id="ssh-env" value="dev" size="8"></label>
+  </details>
   <button type="submit">造一把</button>
   <button type="button" onclick="hide('ssh-form')">收起</button>
 </form>
 
 <form class="card" id="token-form" hidden onsubmit="return askToken(event)">
   <label>名字 <input id="tok-name" placeholder="GITHUB_TOKEN" required></label>
-  <label>种类 <input id="tok-format" value="hex32" size="10"></label>
-  <label>项目 <input id="tok-project" value="default" size="10"></label>
-  <label>环境 <input id="tok-env" value="dev" size="8"></label>
+  <label>生成方案
+    <select id="tok-format"><option value="hex32">hex32（默认）</option></select>
+    <span class="hint" id="fmt-note">内置几种 + 插件的 generate 钩子</span>
+  </label>
+  <label>过期（可空）<input type="date" id="tok-expires"></label>
+  <details><summary>位置（项目 / 环境，默认 default / dev）</summary>
+    <label>项目 <input id="tok-project" value="default" size="10"></label>
+    <label>环境 <input id="tok-env" value="dev" size="8"></label>
+  </details>
   <button type="submit">造</button>
   <button type="button" onclick="hide('token-form')">收起</button>
 </form>
@@ -94,13 +108,43 @@ public enum ManagePage {
   const toast = (t) => {
     const el = document.getElementById('toast');
     el.textContent = t; el.classList.add('show');
-    setTimeout(() => el.classList.remove('show'), 2600);
+    setTimeout(() => el.classList.remove('show'), 3200);
   };
-  const copy = async (t) => { await navigator.clipboard.writeText(t); toast('已复制'); };
+
+  // 剪贴板三层兜底：clipboard API（可能被权限/兼容拦）→ execCommand → 显示出来手选。
+  // 不兜底就真会"报错无法写入剪贴板"把值弄丢。
+  async function copy(t) {
+    try { await navigator.clipboard.writeText(t); toast('已复制'); return true; } catch (e) {}
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = t; ta.style.position = 'fixed'; ta.style.opacity = '0';
+      document.body.appendChild(ta); ta.select();
+      const ok = document.execCommand('copy');
+      ta.remove();
+      if (ok) { toast('已复制'); return true; }
+    } catch (e) {}
+    toast('自动复制没成 —— 已经把值显示出来，自己 ⌘C');
+    return false;
+  }
   const show = (id) => { document.getElementById(id).hidden = false; };
   const hide = (id) => { document.getElementById(id).hidden = true; };
   const esc = s => String(s).replace(/[&<>"']/g, c =>
     ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+  // 造完的东西显示在这：值永远显示在一个可选中的框里（复制失败也不丢）
+  function showMade(html, value) {
+    document.getElementById('made').innerHTML = html +
+      (value !== undefined ? `<p><input class="value-out" readonly value="${esc(value)}"
+        onclick="this.select()"> <button onclick="copy(${JSON.stringify(value).replace(/"/g, '&quot;')})">复制</button></p>` : '');
+  }
+
+  async function loadFormats() {
+    try {
+      const { formats } = await api('GET', '/api/v1/formats');
+      document.getElementById('tok-format').innerHTML = formats.map(f =>
+        `<option value="${esc(f.id)}">${esc(f.label)}</option>`).join('');
+    } catch (e) { /* 内置 hex32 兜底已经在框里 */ }
+  }
 
   async function load() {
     try {
@@ -133,6 +177,8 @@ public enum ManagePage {
     };
     const comment = document.getElementById('ssh-comment').value.trim();
     if (comment) body.comment = comment;
+    const exp = document.getElementById('ssh-expires').value;
+    if (exp) body.expires = exp;
     try {
       const r = await api('POST', '/api/v1/ssh-keys', body);
       let extra = '';
@@ -141,9 +187,8 @@ public enum ManagePage {
                                { name: body.name, project: body.project, env: body.env });
         extra = ` —— 已装进 <code>${esc(inst.path)}</code>`;
       }
-      document.getElementById('made').innerHTML =
-        `<p class="ok">造好了 <code>${esc(body.name)}</code>（${esc(body.type)}）· ${esc(r.fingerprint)}${extra}</p>
-         <p><code id="pubkey">${esc(r.publicKey)}</code> <button onclick="copy(document.getElementById('pubkey').textContent)">复制公钥</button></p>`;
+      showMade(`<p class="ok">造好了 <code>${esc(body.name)}</code>（${esc(body.type)}）· ${esc(r.fingerprint)}${extra}</p>
+         <p><code>${esc(r.publicKey)}</code> <button onclick="copy(${JSON.stringify(r.publicKey).replace(/"/g, '&quot;')})">复制公钥</button></p>`);
       hide('ssh-form'); load();
     } catch (e) { toast('没建成：' + e.message); }
     return false;
@@ -153,23 +198,27 @@ public enum ManagePage {
     ev.preventDefault();
     const body = {
       name: document.getElementById('tok-name').value.trim(),
-      format: document.getElementById('tok-format').value.trim() || 'hex32',
+      format: document.getElementById('tok-format').value,
       project: document.getElementById('tok-project').value.trim() || 'default',
       env: document.getElementById('tok-env').value.trim() || 'dev',
     };
+    const exp = document.getElementById('tok-expires').value;
+    if (exp) body.expires = exp;
     try {
       const r = await api('POST', '/api/v1/tokens', body);
-      await copy(r.value);                       // 值只在这一刻出现，直接进剪贴板
-      document.getElementById('made').innerHTML =
-        `<p class="ok">造好了 <code>${esc(body.name)}</code>（${esc(r.hint)}）—— 值已进剪贴板；这页不会再显示它。</p>`;
+      await copy(r.value);
+      showMade(`<p class="ok">造好了 <code>${esc(body.name)}</code>（${esc(r.hint)}）—— 值已试着进剪贴板；下面这框永远能手选 ⌘C，这页不会再显示它。</p>`,
+               r.value);
       hide('token-form'); load();
     } catch (e) { toast('没建成：' + e.message); }
     return false;
   }
 
   async function pub(name, env) {
-    try { copy((await api('POST', '/api/v1/ssh-keys/public', { name, env })).publicKey); }
-    catch (e) { toast('取公钥失败：' + e.message); }
+    try {
+      const v = (await api('POST', '/api/v1/ssh-keys/public', { name, env })).publicKey;
+      if (!(await copy(v))) showMade('<p>公钥：</p>', v);
+    } catch (e) { toast('取公钥失败：' + e.message); }
   }
 
   async function install(name, env) {
@@ -197,6 +246,7 @@ public enum ManagePage {
   }
 
   document.getElementById('q').addEventListener('input', load);
+  loadFormats();
   load();
 </script>
 """
