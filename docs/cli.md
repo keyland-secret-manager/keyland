@@ -16,7 +16,7 @@
 |---|---|
 | `keyland init` | 建目录(0700)与库、KEK 进钥匙串、铸 HTTP bearer、建 `default` 项目；幂等 |
 | `keyland status` | 数据目录 / KEK 来源 / install id / 条目数 / agent 与 `ssh.sock` 在不在 / 能签的身份 |
-| `keyland version` | `keyland 0.3.0 (schema 1)` |
+| `keyland version` | `keyland 0.3.1 (schema 1)` |
 
 ## 项目
 

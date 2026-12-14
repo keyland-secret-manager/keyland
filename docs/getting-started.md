@@ -18,10 +18,12 @@ xattr -dr com.apple.quarantine ~/Applications/Keyland.app   # ad-hoc 签名、�
 git clone https://github.com/mizuka-wu/keyland && cd keyland
 swift build -c release
 mkdir -p ~/bin && cp .build/release/keyland ~/bin/keyland
-keyland version                    # keyland 0.3.0 (schema 1)
+keyland version                    # keyland 0.3.1 (schema 1)
 ```
 
 macOS 14+，没有 brew formula。没签名没公证 ⇒ 每次重新编译钥匙串都会重新弹一次授权（[security-model.md](security-model.md) 的「编译与签名」有处置办法）。
+
+**双击没反应？** 两件事：下载的包带着 `com.apple.quarantine`（上面第二行解的就是它，不解 Gatekeeper 会拦）；以及**第一次点开时 app 会弹窗问"现在建库"**（0.3.1 起 —— 更早的版本在这一步会静默退出：Finder 双击的 stderr 是 `/dev/null`，报错没人看得见。终端跑一次 `…/Contents/MacOS/keyland init` 再双击就好）。另外图标在右上角菜单栏，刘海屏上图标多了会被挤进 `«` 后面。
 
 ## 建库
 

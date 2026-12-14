@@ -1,4 +1,5 @@
 import Foundation
+import AppKit
 import KeylandCore
 
 // keyland CLI。M0 形态：短命令直接开库干活（agent / HTTP 兼容层是 M2 的事）。
@@ -11,9 +12,24 @@ umask(0o077)
 /// 装的开机启动因此也能发真通知。
 let bundled = Bundle.main.bundleIdentifier != nil
 
+/// Finder 双击的那条路（bundle 里零参数）在没人看得见 stderr 的环境里跑 ——
+/// 出错必须弹窗说话，否则用户看到的就是"点了没反应"（§6.2 不许静默）。终端里跑同一个
+/// 二进制是 tty，照旧只走 stderr，自动化不会被弹窗卡住。
+let finderLaunch = bundled && CommandLine.arguments.dropFirst().isEmpty && isatty(STDERR_FILENO) == 0
+
 func fail(_ msg: String) -> Never {
     FileHandle.standardError.write(Data("keyland: \(msg)\n".utf8))
+    if finderLaunch { alertUser(msg, title: "keyland 起不来") }
     exit(2)
+}
+
+/// Finder 双击这条路 stderr 是 /dev/null：不弹窗就等于什么都没发生。
+func alertUser(_ msg: String, title: String = "keyland") {
+    let a = NSAlert()
+    a.messageText = title
+    a.informativeText = msg
+    a.addButton(withTitle: "好")
+    a.runModal()
 }
 
 func note(_ msg: String) {
@@ -427,6 +443,32 @@ let paths = VaultPaths.resolve()
 let keyProvider = KeyProviders.fromEnvironment(dataDir: paths.dir)
 let bearerProvider = Bearers.fromEnvironment(dataDir: paths.dir)
 if let w = keyProvider.warning { note("警告：\(w)") }
+
+/// Finder 双击的第一跑：没建库就问一句"现在建库"，不闷头退出（退出在 Finder 里看起来就是
+/// "没反应"）。三步和 `keyland init` 一模一样（KEK、default 项目、bearer），只是输出变弹窗。
+func firstRunFromFinder() {
+    guard finderLaunch, !paths.isInitialized else { return }
+    let a = NSAlert()
+    a.messageText = "keyland 还没建库"
+    a.informativeText = "这台机器上第一次跑。点「现在建库并继续」就地建库（主密钥进登录钥匙串）并打开菜单栏；"
+        + "也可以自己在终端跑：keyland init。\n\n"
+        + "提示：图标在屏幕右上角的菜单栏里；刘海屏上图标多了会被挤进 « 后面。"
+    a.addButton(withTitle: "现在建库并继续")
+    a.addButton(withTitle: "退出")
+    guard a.runModal() == .alertFirstButtonReturn else { exit(0) }
+    do {
+        let vault = try Vault(paths: paths, keys: keyProvider, bearers: bearerProvider)
+        try vault.ensureKEK()
+        guard (try? vault.ensureProject(slug: "default")) != nil else {
+            throw KeylandError("建 default 项目失败（库能打开但写不进去？）")
+        }
+        _ = try vault.ensureAPIBearer()
+        note("建库好了：\(paths.dbPath)")
+    } catch {
+        alertUser("建库没成功：\(error)", title: "keyland 建库失败")
+        exit(2)
+    }
+}
 
 func openVault() -> Vault {
     // status 自己先判过未建库，不会走到这（见 case "status"）。
@@ -1993,6 +2035,7 @@ func dispatch() throws {
     }
 }
 
+firstRunFromFinder()
 do {
     try dispatch()
 } catch let e as KeylandError {
