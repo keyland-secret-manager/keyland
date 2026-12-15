@@ -528,7 +528,7 @@ func startRuntime(portFlag: String?) -> (vault: Vault, keyring: VaultKeyring, se
         CenterNotifier.line { t in text = t; sem.signal() }
         _ = sem.wait(timeout: .now() + .seconds(2))
         return text
-    })
+    }, loginItem: LoginItems.fromEnvironment())
     let config = AgentService.Config(port: port, socketPath: paths.agentSocketURL.path,
                                      portFilePath: paths.portURL.path, lockPath: paths.lockURL.path,
                                      sshSocketPath: paths.sshSocketURL.path)

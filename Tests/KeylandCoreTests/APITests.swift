@@ -38,6 +38,37 @@ final class APITests: XCTestCase {
         dirs = []
     }
 
+    // MARK: - 开机启动（登录项）
+
+    private final class FakeLogin: LoginItemControlling, @unchecked Sendable {
+        var enabled = false
+        var isEnabled: Bool { enabled }
+        var note: String? { nil }
+        func enable() throws { enabled = true }
+        func disable() throws { enabled = false }
+    }
+
+    func testLaunchAtLoginToggle() throws {
+        let login = FakeLogin()
+        let router = AgentRouter(vault: try makeVault(), bearer: bearer, loginItem: login)
+        // 没接登录项的宿主（裸二进制）→ 501 指路，不装死
+        let bare = AgentRouter(vault: try makeVault(), bearer: bearer)
+        let denied = bare.handle(request("PATCH", "/api/v1/settings",
+                                         body: #"{"launchAtLogin": true}"#, token: bearer), transport: .tcp)
+        XCTAssertEqual(denied.status, 501)
+
+        let on = router.handle(request("PATCH", "/api/v1/settings",
+                                       body: #"{"launchAtLogin": true}"#, token: bearer), transport: .tcp)
+        XCTAssertEqual(on.status, 200)
+        XCTAssertTrue(login.enabled)
+        let get = router.handle(request("GET", "/api/v1/settings", token: bearer), transport: .tcp)
+        XCTAssertEqual(try JSON.parse(get.body)["launchAtLogin"]?.boolValue, true)
+        let off = router.handle(request("PATCH", "/api/v1/settings",
+                                        body: #"{"launchAtLogin": false}"#, token: bearer), transport: .tcp)
+        XCTAssertEqual(off.status, 200)
+        XCTAssertFalse(login.enabled)
+    }
+
     // MARK: - 认证边界
 
     func testTCPRejectsMissingAndWrongBearer() throws {

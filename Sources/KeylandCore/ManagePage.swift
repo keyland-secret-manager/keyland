@@ -800,6 +800,9 @@ public enum ManagePage {
         onchange="patchSetting('cloud', this.checked)"> iCloud 同步（keyland/ 目录）</label><br>
       <label class="hint"><input type="checkbox" name="updateAuto" ${s.updateAuto ? 'checked' : ''}
         onchange="patchSetting('updateAuto', this.checked)"> 自动下载更新（装不装由你点）</label>
+      <label class="hint"><input type="checkbox" name="launchAtLogin" ${s.launchAtLogin ? 'checked' : ''}
+        onchange="patchSetting('launchAtLogin', this.checked)"> 开机启动（登录时拉起 Keyland）</label>
+      ${s.launchAtLoginNote ? '<p class="hint">' + esc(s.launchAtLoginNote) + '</p>' : ''}
       <p class="hint">版本：<code>${esc(s.version || '?')}</code>${s.latestTag ? '，最新 <code>' + esc(s.latestTag) + '</code>' : ''}</p>
       <p class="hint">通知授权：${esc(s.notify || '未知')}（到期提醒走系统通知）</p>
       <p><button class="primary" onclick="checkUpdate()">检查更新</button></p>

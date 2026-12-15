@@ -35,7 +35,7 @@ public struct AgentRouter {
         }
     }
 
-    public static let version = "0.3.13"
+    public static let version = "0.3.14"
 
     public let vault: Vault
     public let bearer: String
@@ -47,15 +47,19 @@ public struct AgentRouter {
 
     /// 通知授权状态探针（issue #6）：宿主（menu/serve）注入 —— Core 不碰 UserNotifications。
     public let notifyStatus: (@Sendable () -> String)?
+    /// 开机启动开关（登录项）。宿主注入 —— Core 不碰 ServiceManagement。
+    public let loginItem: (any LoginItemControlling)?
 
     public init(vault: Vault, bearer: String, startedAt: Int = Util.now(),
                 keyring: (any SSHAgentKeyring)? = nil,
-                notifyStatus: (@Sendable () -> String)? = nil) {
+                notifyStatus: (@Sendable () -> String)? = nil,
+            loginItem: (any LoginItemControlling)? = nil) {
         self.vault = vault
         self.bearer = bearer
         self.startedAt = startedAt
         self.keyring = keyring
         self.notifyStatus = notifyStatus
+        self.loginItem = loginItem
         self.authFailures = AuthFailureLog(vault: vault)
     }
 
@@ -590,6 +594,8 @@ public struct AgentRouter {
             "version": .string(AgentRouter.version),
             "latestTag": latest.map { .string($0) } ?? .null,
             "notify": .string(notifyStatus?() ?? "未知"),
+            "launchAtLogin": .bool(loginItem?.isEnabled ?? false),
+            "launchAtLoginNote": loginItem.flatMap { $0.note }.map { .string($0) } ?? .null,
         ]))
     }
 
@@ -603,6 +609,14 @@ public struct AgentRouter {
                     try Settings.set(vault, meta, on: v)
                     changed[key] = .bool(v)
                 }
+            }
+            if let v = body["launchAtLogin"]?.boolValue {
+                guard let li = loginItem else {
+                    return .apiError(501, "这个宿主没接登录项：从 Keyland.app 打开管理页才有开关；纯后台开机走 keyland agent install")
+                }
+                if v { try li.enable() } else { try li.disable() }
+                changed["launchAtLogin"] = .bool(v)
+                if let n = li.note { changed["launchAtLoginNote"] = .string(n) }
             }
             return .json(200, .object(changed.isEmpty ? ["changed": .bool(false)] : changed))
         } catch { return .apiError(500, "\(error)") }
