@@ -192,8 +192,8 @@ final class SSHTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: home) }
         let made = try SSHKey.generate(.ed25519, comment: "x")
 
-        guard case .installed(let path) = try SSHKey.installToDotSSH(name: "id_t", privatePEM: made.privatePEM,
-                                                                    publicLine: made.publicLine, home: home.path) else {
+        guard case .installed(let path, _) = try SSHKey.installToDotSSH(name: "id_t", privatePEM: made.privatePEM,
+                                                                        publicLine: made.publicLine, home: home.path) else {
             return XCTFail("第一次该是新装")
         }
         let perms = (try FileManager.default.attributesOfItem(atPath: path)[.posixPermissions] as? NSNumber)?
@@ -215,11 +215,20 @@ final class SSHTests: XCTestCase {
         XCTAssertEqual(occupant, made.fingerprint, "冲突要说清是谁占着")
         let still = try String(contentsOf: URL(fileURLWithPath: path), encoding: .utf8)
         XCTAssertTrue(still.contains("PRIVATE"), "冲突时不能动用户的文件")
-        guard case .installed = try SSHKey.installToDotSSH(name: "id_t", privatePEM: other.privatePEM,
-                                                          publicLine: other.publicLine, force: true,
-                                                          home: home.path) else {
+        guard case .installed(_, let backups) = try SSHKey.installToDotSSH(name: "id_t", privatePEM: other.privatePEM,
+                                                                           publicLine: other.publicLine, force: true,
+                                                                           home: home.path) else {
             return XCTFail("force 该盖掉")
         }
+        // issue #12：盖之前旧私钥与 .pub 备份成 0600 回滚副本，旧服务失联能回去
+        XCTAssertEqual(backups.count, 2, "旧私钥与 .pub 各备一份")
+        for bak in backups {
+            let perms = (try FileManager.default.attributesOfItem(atPath: bak)[.posixPermissions] as? NSNumber)?
+                .int16Value ?? 0
+            XCTAssertEqual(perms, 0o600, "回滚副本必须 0600")
+        }
+        let old = try String(contentsOf: URL(fileURLWithPath: backups[0]), encoding: .utf8)
+        XCTAssertEqual(old, still, "备份得是盖之前的那份")
     }
     /// issue #8：默认名按 OpenSSH 规范（留空名字就用它，ssh 不用 -i 也能命中）；被占加 _2。
     func testDefaultNameAndUniqueness() {

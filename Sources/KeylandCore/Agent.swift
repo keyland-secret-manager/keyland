@@ -35,7 +35,7 @@ public struct AgentRouter {
         }
     }
 
-    public static let version = "0.3.15"
+    public static let version = "0.3.16"
 
     public let vault: Vault
     public let bearer: String
@@ -351,7 +351,10 @@ public struct AgentRouter {
             if body["dotssh"]?.boolValue ?? true {
                 switch try SSHKey.installToDotSSH(name: name, privatePEM: value, publicLine: line,
                                                   force: body["force"]?.boolValue ?? false) {
-                case .installed(let path), .alreadyInstalled(let path):
+                case .installed(let path, let backups):
+                    resp["path"] = .string(path)
+                    if !backups.isEmpty { resp["backups"] = .array(backups.map { .string($0) }) }
+                case .alreadyInstalled(let path):
                     resp["path"] = .string(path)
                 case .conflict(let path, let occupant):
                     // 重名且是**另一把** key：409 带上对方指纹，覆盖/换名由人定
@@ -547,32 +550,58 @@ public struct AgentRouter {
             let parsed = try SSHKey.parsePrivate(value)
             let existing = try vault.items(slug: project, environment: env)
             var name = body["name"]?.stringValue ?? ""
+            var item: Item
             if name.isEmpty {
                 let base = body["filename"]?.stringValue ?? "id_imported"
-                name = SSHKey.uniqueName(base) { n in existing.contains { $0.name == n } }
-            } else if let hit = existing.first(where: { $0.name == name }) {
+                name = SSHKey.uniqueName(base) { n in existing.contains { $0.name == n && $0.kind == .sshKey } }
+                item = try vault.addItem(slug: project, kind: .sshKey, name: name, value: value,
+                                         hint: parsed.fingerprint,
+                                         expiresAt: body["expires"]?.stringValue.flatMap(Util.parseLocalDate),
+                                         environment: env, actor: "page")
+            } else if let hit = existing.first(where: { $0.name == name && $0.kind == .sshKey }) {
+                // 同名只跟 ssh_key 认（同项目/环境允许同名 token）—— issue #12
                 if (try vault.plaintext(of: hit)) == value {
                     return .json(200, .object(["name": .string(name), "already": .bool(true),
                                                "fingerprint": .string(hit.publicHint ?? ""),
                                                "item": Self.itemJSON(hit, value: nil)]))
                 }
-                return .json(409, .object([
-                    "message": .string("已经有另一把 \(name)（\(hit.publicHint ?? "指纹未知")）"),
-                    "error": .string("Conflict"),
-                    "occupant": .string(hit.publicHint ?? ""),
-                ]))
-            }
-            let item = try vault.addItem(slug: project, kind: .sshKey, name: name, value: value,
+                guard body["force"]?.boolValue ?? false else {
+                    let home = NSHomeDirectory()
+                    return .json(409, .object([
+                        "message": .string("已经有另一把 \(name)（\(hit.publicHint ?? "指纹未知")）"),
+                        "error": .string("Conflict"),
+                        "occupant": .string(hit.publicHint ?? ""),
+                        "conflict": .object(["name": .string(name),
+                                             "occupant": .string(hit.publicHint ?? ""),
+                                             "path": .string(home + "/.ssh/" + name),
+                                             "hasInstalledCopy": .bool(
+                                                FileManager.default.fileExists(atPath: home + "/.ssh/" + name))]),
+                    ]))
+                }
+                // 覆盖：换值与指纹，旧值进 item_history（可回滚）
+                _ = try vault.update(item: hit, to: value, reason: "导入覆盖", actor: "page")
+                var updated = hit
+                if let fp = parsed.fingerprint {
+                    updated = try vault.setHint(item: updated, to: fp, actor: "page")
+                }
+                item = updated
+            } else {
+                item = try vault.addItem(slug: project, kind: .sshKey, name: name, value: value,
                                          hint: parsed.fingerprint,
                                          expiresAt: body["expires"]?.stringValue.flatMap(Util.parseLocalDate),
                                          environment: env, actor: "page")
+            }
             var resp: [String: JSONValue] = ["name": .string(name),
                                              "fingerprint": .string(parsed.fingerprint ?? ""),
                                              "item": Self.itemJSON(item, value: nil)]
             if body["install"]?.boolValue ?? false {
                 let pub = parsed.publicKeyBlob.flatMap { SSHKey.publicKeyLine(blob: $0, comment: name) } ?? ""
-                switch try SSHKey.installToDotSSH(name: name, privatePEM: value, publicLine: pub) {
-                case .installed(let path), .alreadyInstalled(let path):
+                switch try SSHKey.installToDotSSH(name: name, privatePEM: value, publicLine: pub,
+                                                  force: body["installForce"]?.boolValue ?? false) {
+                case .installed(let path, let backups):
+                    resp["path"] = .string(path)
+                    if !backups.isEmpty { resp["backups"] = .array(backups.map { .string($0) }) }
+                case .alreadyInstalled(let path):
                     resp["path"] = .string(path)
                 case .conflict(let path, let occupant):
                     resp["installConflict"] = .object(["path": .string(path), "occupant": .string(occupant)])
@@ -611,12 +640,13 @@ public struct AgentRouter {
                 }
             }
             if let v = body["launchAtLogin"]?.boolValue {
-                guard loginItem != nil else {
+                // 没接登录项 ≠ nil（NoLoginItem 也是"没接"）：501 指路（issue #16）
+                guard let li = loginItem, li.supported else {
                     return .apiError(501, "这个宿主没接登录项：从 Keyland.app 打开管理页才有开关；纯后台开机走 keyland agent install")
                 }
-                try LoginItems.setLaunchAtLogin(vault, on: v, via: loginItem)
+                try LoginItems.setLaunchAtLogin(vault, on: v, via: li)
                 changed["launchAtLogin"] = .bool(v)
-                if let n = loginItem.flatMap({ $0.note }) { changed["launchAtLoginNote"] = .string(n) }
+                if let n = li.note { changed["launchAtLoginNote"] = .string(n) }
             }
             return .json(200, .object(changed.isEmpty ? ["changed": .bool(false)] : changed))
         } catch { return .apiError(500, "\(error)") }
@@ -674,20 +704,33 @@ public struct AgentRouter {
             return .apiError(400, "要 project（条目所在项目，不再静默回退 default —— issue #2）")
         }
         let env = body["env"]?.stringValue ?? Environment.default
-        do {
-            guard let item = try vault.item(slug: project, name: name, kind: nil, environment: env) else {
-                return .apiError(404, "没有 \(name)")
+        // 先把字段全校验好再动手：不许"报错但已改值"（issue #13）
+        var expiresAt: Int? = nil
+        var expiresGiven = false
+        if let e = body["expires"]?.stringValue {
+            expiresGiven = true
+            if !e.isEmpty {
+                guard let t = Util.parseLocalDate(e) else { return .apiError(400, "expires 要 YYYY-MM-DD") }
+                expiresAt = t
             }
+        }
+        do {
+            // 只认 token：同项目/环境可以有同名 ssh_key，不许碰（issue #13）
+            let found: Item?
+            if let id = body["id"]?.stringValue, !id.isEmpty {
+                found = try vault.items().first { $0.id == id && $0.kind == .token }
+            } else {
+                found = try vault.item(slug: project, name: name, kind: .token, environment: env)
+            }
+            guard let item = found else { return .apiError(404, "没有 token \(name)") }
             _ = try vault.update(item: item, to: Data(value.utf8),
                                  reason: body["reason"]?.stringValue ?? "web", actor: "page")
             var latest = item
-            if let e = body["expires"]?.stringValue {
-                let ts = e.isEmpty ? nil : Util.parseLocalDate(e)
-                if !e.isEmpty && ts == nil { return .apiError(400, "expires 要 YYYY-MM-DD") }
-                latest = try vault.setExpiry(item: latest, to: ts, actor: "page")
+            if expiresGiven {
+                latest = try vault.setExpiry(item: latest, to: expiresAt, actor: "page")
             }
             if let h = body["hint"]?.stringValue {
-                latest = try vault.setHint(item: latest, to: h, actor: "page")
+                latest = try vault.setHint(item: latest, to: h.isEmpty ? nil : h, actor: "page")
             }
             return .json(200, .object(["item": Self.itemJSON(latest, value: nil)]))
         } catch let e as KeylandError { return .apiError(400, e.message) }
@@ -739,13 +782,19 @@ public struct AgentRouter {
 
     /// 版本历史（issue #4）：item_history 的版本/时间/原因，不含值。
     private func manageKeysHistory(_ req: HTTPRequest) -> HTTPResponse {
-        guard let name = req.queryParam("name"), !name.isEmpty else { return .apiError(400, "要 ?name=") }
+        let name = req.queryParam("name") ?? ""
+        let idParam = req.queryParam("id") ?? ""
+        guard !name.isEmpty || !idParam.isEmpty else { return .apiError(400, "要 ?id= 或 ?name=") }
         let project = req.queryParam("project") ?? "default"
         let env = req.queryParam("env") ?? Environment.default
         do {
-            guard let item = try vault.item(slug: project, name: name, kind: nil, environment: env) else {
-                return .apiError(404, "没有 \(name)")
+            let found: Item?
+            if !idParam.isEmpty {
+                found = try vault.items().first { $0.id == idParam }
+            } else {
+                found = try vault.item(slug: project, name: name, kind: nil, environment: env)
             }
+            guard let item = found else { return .apiError(404, "没有 \(name)") }
             let rows = try vault.history(itemId: item.id)
             return .json(200, .object(["history": .array(rows.map {
                 .object(["version": .int($0.version), "createdAt": .int($0.createdAt),
@@ -766,9 +815,13 @@ public struct AgentRouter {
         }
         let env = body["env"]?.stringValue ?? Environment.default
         do {
-            guard let item = try vault.item(slug: project, name: name, kind: nil, environment: env) else {
-                return .apiError(404, "没有 \(name)")
+            let found: Item?
+            if let id = body["id"]?.stringValue, !id.isEmpty {
+                found = try vault.items().first { $0.id == id }
+            } else {
+                found = try vault.item(slug: project, name: name, kind: nil, environment: env)
             }
+            guard let item = found else { return .apiError(404, "没有 \(name)") }
             let format = body["format"]?.stringValue.flatMap(Tokens.find)
             let runner = PluginRunner(plugins: Plugins.discover(paths: vault.paths))
             let steps = try runner.installSteps(item: item, format: format,
@@ -786,14 +839,23 @@ public struct AgentRouter {
 
     /// 健康检查（issue #4）：给 name 查一条，不给就整库。
     private func managePluginsHealth(_ req: HTTPRequest) -> HTTPResponse {
-        let project = req.queryParam("project") ?? "default"
-        let env = req.queryParam("env") ?? Environment.default
+        // 参数 body 优先、query 兜底（网页发 body —— issue #14）；单条检查要 project，不静默回退 default
+        let body = (try? JSON.parse(req.body)) ?? .object([:])
+        func field(_ key: String) -> String? { body[key]?.stringValue ?? req.queryParam(key) }
+        let name = field("name") ?? ""
+        let env = field("env") ?? Environment.default
         do {
             var items: [Item] = []
-            if let name = req.queryParam("name"), !name.isEmpty {
-                guard let item = try vault.item(slug: project, name: name, kind: nil, environment: env) else {
-                    return .apiError(404, "没有 \(name)")
+            if !name.isEmpty {
+                let found: Item?
+                if let id = field("id"), !id.isEmpty {
+                    found = try vault.items().first { $0.id == id }
+                } else if let project = field("project"), !project.isEmpty {
+                    found = try vault.item(slug: project, name: name, kind: nil, environment: env)
+                } else {
+                    return .apiError(400, "单条检查要 project（或者给 id）—— issue #2 的规矩")
                 }
+                guard let item = found else { return .apiError(404, "没有 \(name)") }
                 items = [item]
             } else {
                 items = try vault.items()
@@ -819,6 +881,7 @@ public struct AgentRouter {
             let all = try vault.items()
             return .json(200, .object([
                 "cloudAvailable": .bool(st.cloudAvailable),
+                "cloudEnabled": .bool(Settings.isOn(vault, Settings.cloudKey)),
                 "cloudFiles": .array(st.cloudFiles.map { .string($0.lastPathComponent) }),
                 "localFiles": .array(st.localFiles.map { .string($0.lastPathComponent) }),
                 "lastPushAt": st.lastPushAt.map { .int($0) } ?? .null,
@@ -843,6 +906,7 @@ public struct AgentRouter {
             var rounds: UInt32 = 0
             var salt: Data? = nil
             var shown: String? = nil
+            var phraseToStore: String? = nil // generate/manual 的口令，push 完才托管（条目名带文件名 —— issue #17）
             if mode == "managed" {
                 key = Backup.deriveKey(kek: try vault.kek())
             } else {
@@ -859,24 +923,35 @@ public struct AgentRouter {
                 key = Backup.deriveKey(passphrase: p, salt: s, rounds: rounds)
                 salt = s
                 kdf = .pbkdf2SHA512
-                if let name = body["storeAs"]?.stringValue, !name.isEmpty {
-                    let rec = Recoveries.fromEnvironment(dataDir: vault.paths.dir)
-                    if let w = rec.warning { return .apiError(400, "恢复口令库不可用：\(w)") }
-                    try rec.save(RecoveryEntry(name: name, passphrase: p,
-                                               backupFile: nil,
-                                               installTag: vault.installId.map { String($0.prefix(8)) },
-                                               synchronizable: body["icloud"]?.boolValue ?? false,
-                                               savedAt: Util.now()))
-                }
+                phraseToStore = p
             }
             let res = try Sync.push(vault: vault, store: store, key: key, kdf: kdf, rounds: rounds, salt: salt,
+                                    toCloud: Settings.isOn(vault, Settings.cloudKey), // 云开关把门（issue #11）
                                     only: { $0.syncScope == "shared" })
-            return .json(200, .object([
+            var resp: [String: JSONValue] = [
                 "local": .string(res.local.path),
                 "cloud": res.cloud.map { .string($0.path) } ?? .null,
                 "items": .int(res.items),
                 "passphrase": shown.map { .string($0) } ?? .null, // 只有 generate 才回，回一次
-            ]))
+            ]
+            // 托管口令：等备份文件名出来再存，条目名带文件名 —— 每份备份的口令各自保留（issue #17）
+            if let name = body["storeAs"]?.stringValue, !name.isEmpty, let p = phraseToStore {
+                // warning 是"存哪了"的提示（比如文件模式），不是拦路 —— 能存就存（issue #17）
+                let rec = Recoveries.fromEnvironment(dataDir: vault.paths.dir)
+                let entryName = name + "-" + res.local.lastPathComponent
+                do {
+                    try rec.save(RecoveryEntry(name: entryName, passphrase: p,
+                                               backupFile: res.local.lastPathComponent,
+                                               installTag: vault.installId.map { String($0.prefix(8)) },
+                                               synchronizable: body["icloud"]?.boolValue ?? false,
+                                               savedAt: Util.now()))
+                    resp["storedAs"] = .string(entryName)
+                    if let w = rec.warning { resp["storedNote"] = .string(w) }
+                } catch {
+                    resp["storedWarning"] = .string("托管没成功：\(error)（口令只显示这一次，自己收好）")
+                }
+            }
+            return .json(200, .object(resp))
         } catch let e as KeylandError { return .apiError(400, e.message) }
         catch { return .apiError(500, "\(error)") }
     }
@@ -901,8 +976,16 @@ public struct AgentRouter {
                 return .apiError(400, "读不到 \(source.path)")
             }
             let params = try Backup.parameters(of: bytes)
+            // kdf 与口令模式对不上就直说，别给人含糊的"解不开"（issue #10）
+            let pullMode = body["mode"]?.stringValue ?? "managed"
+            if pullMode == "manual" && params.kdf == .kekHKDF {
+                return .apiError(400, "这备份是本机 KEK 加密的，不用口令 —— 口令来源选「托管（本机 KEK）」")
+            }
+            if pullMode != "manual" && params.kdf == .pbkdf2SHA512 {
+                return .apiError(400, "这备份是口令加密的 —— 口令来源选「输入口令」并带上推送时的口令")
+            }
             let key: Data
-            if body["mode"]?.stringValue == "manual" {
+            if pullMode == "manual" {
                 let p = body["passphrase"]?.stringValue ?? ""
                 if let why = Backup.passphraseProblem(p) { return .apiError(400, why) }
                 key = Backup.deriveKey(passphrase: p, salt: params.salt, rounds: params.rounds)

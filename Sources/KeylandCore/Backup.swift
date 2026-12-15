@@ -21,9 +21,12 @@ public struct BackupItem: Sendable, Equatable, Codable {
     public var publicHint: String?
     public var expiresAt: Int?
     public var valueBase64: String
+    /// 同步作用域（issue #9）：`shared` / `local`。老备份没这字段 → nil → 恢复按 `shared` 兜底。
+    public var syncScope: String? = nil
 
     public init(projectSlug: String, environment: String, kind: String, name: String,
-                publicHint: String?, expiresAt: Int?, valueBase64: String)
+                publicHint: String?, expiresAt: Int?, valueBase64: String,
+                syncScope: String? = nil)
     {
         self.projectSlug = projectSlug
         self.environment = environment
@@ -32,6 +35,7 @@ public struct BackupItem: Sendable, Equatable, Codable {
         self.publicHint = publicHint
         self.expiresAt = expiresAt
         self.valueBase64 = valueBase64
+        self.syncScope = syncScope
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -42,6 +46,7 @@ public struct BackupItem: Sendable, Equatable, Codable {
         case publicHint = "hint"
         case expiresAt = "expires_at"
         case valueBase64 = "value_b64"
+        case syncScope = "sync_scope"
     }
 
     /// 同一份库两次备份出同一个条目顺序,方便 diff 两份备份。
@@ -313,7 +318,8 @@ public enum Backup {
                 BackupItem(projectSlug: it.projectSlug, environment: it.environment,
                            kind: it.kind.rawValue, name: it.name,
                            publicHint: it.publicHint, expiresAt: it.expiresAt,
-                           valueBase64: plain.base64EncodedString())
+                           valueBase64: plain.base64EncodedString(),
+                           syncScope: it.syncScope)
             )
             Util.wipe(&plain)
         }
@@ -459,7 +465,8 @@ public enum Backup {
             try vault.ensureProject(slug: p.item.projectSlug)
             _ = try vault.addItem(slug: p.item.projectSlug, kind: p.kind, name: p.item.name, value: p.value,
                                   hint: p.item.publicHint, expiresAt: p.item.expiresAt,
-                                  environment: p.item.environment, actor: "restore")
+                                  environment: p.item.environment,
+                                  syncScope: p.item.syncScope ?? "shared", actor: "restore")
             rep.written += 1
         }
         vault.recordAudit(actor: "cli", action: AuditAction.restore, project: nil, item: nil, kind: nil, ok: true,

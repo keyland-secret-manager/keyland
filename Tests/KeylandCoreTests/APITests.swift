@@ -42,6 +42,7 @@ final class APITests: XCTestCase {
 
     private final class FakeLogin: LoginItemControlling, @unchecked Sendable {
         var enabled = false
+        var supported: Bool { true }
         var isEnabled: Bool { enabled }
         var note: String? { nil }
         func enable() throws { enabled = true }
@@ -74,6 +75,68 @@ final class APITests: XCTestCase {
         let stored = AgentRouter(vault: vault, bearer: bearer)
         let get2 = stored.handle(request("GET", "/api/v1/settings", token: bearer), transport: .tcp)
         XCTAssertEqual(try JSON.parse(get2.body)["launchAtLogin"]?.boolValue, false)
+    }
+
+    /// issue #16：NoLoginItem 也是"没接登录项" → 501 指路，不是 500。
+    func testNoLoginItemIs501() throws {
+        let router = AgentRouter(vault: try makeVault(), bearer: bearer, loginItem: NoLoginItem())
+        let r = router.handle(request("PATCH", "/api/v1/settings",
+                                      body: #"{"launchAtLogin": true}"#, token: bearer), transport: .tcp)
+        XCTAssertEqual(r.status, 501)
+    }
+
+    /// issue #13：先校验再写 —— 坏 expires 报 400 且值/版本纹丝不动；同名 ssh_key 不许碰。
+    func testTokenUpdateValidatesBeforeWrite() throws {
+        let vault = try makeVault()
+        let router = AgentRouter(vault: vault, bearer: bearer)
+        let ssh = try vault.addItem(slug: "default", kind: .sshKey, name: "SAME", value: Data("private-pem".utf8),
+                                    environment: "dev", actor: "test")
+        _ = try vault.addItem(slug: "default", kind: .token, name: "SAME", value: Data("v1".utf8),
+                              environment: "dev", actor: "test")
+        let bad = router.handle(request("PUT", "/api/v1/tokens",
+                                        body: #"{"name":"SAME","project":"default","env":"dev","value":"v2","expires":"2027-13-99"}"#,
+                                        token: bearer), transport: .tcp)
+        XCTAssertEqual(bad.status, 400)
+        // plaintext(of:) 解的是句柄里的 sealed —— 断言必须回库拿新句柄，不然抓不住回退
+        let afterBad = try vault.item(slug: "default", name: "SAME", kind: .token, environment: "dev")!
+        XCTAssertEqual(try vault.plaintext(of: afterBad), Data("v1".utf8), "报错就不许改值")
+        XCTAssertEqual(afterBad.version, 1)
+        let ok = router.handle(request("PUT", "/api/v1/tokens",
+                                       body: #"{"name":"SAME","project":"default","env":"dev","value":"v3","expires":"2027-06-30"}"#,
+                                       token: bearer), transport: .tcp)
+        XCTAssertEqual(ok.status, 200)
+        let afterOK = try vault.item(slug: "default", name: "SAME", kind: .token, environment: "dev")!
+        XCTAssertEqual(try vault.plaintext(of: afterOK), Data("v3".utf8), "更新的是 token")
+        let sshFresh = try vault.item(slug: "default", name: "SAME", kind: .sshKey, environment: "dev")!
+        XCTAssertEqual(try vault.plaintext(of: sshFresh), Data("private-pem".utf8), "同名 ssh_key 不许碰")
+    }
+
+    /// issue #14：health 参数 body 优先；单条检查缺 project → 400，不给 name 保留整库语义。
+    func testHealthBodyParams() throws {
+        let vault = try makeVault()
+        _ = try vault.addItem(slug: "other-proj", kind: .token, name: "T", value: Data("v".utf8),
+                              environment: "dev", actor: "test")
+        let router = AgentRouter(vault: vault, bearer: bearer)
+        let one = router.handle(request("POST", "/api/v1/plugins/health",
+                                        body: #"{"name":"T","project":"other-proj","env":"dev"}"#, token: bearer),
+                                transport: .tcp)
+        XCTAssertEqual(one.status, 200)
+        let missing = router.handle(request("POST", "/api/v1/plugins/health",
+                                            body: #"{"name":"T"}"#, token: bearer), transport: .tcp)
+        XCTAssertEqual(missing.status, 400)
+        let all = router.handle(request("POST", "/api/v1/plugins/health", body: "{}", token: bearer),
+                                transport: .tcp)
+        XCTAssertEqual(all.status, 200)
+    }
+
+    /// issue #11：同步状态带 cloudEnabled，页面开关不再恒亮。
+    func testSyncStatusCloudEnabled() throws {
+        let vault = try makeVault()
+        let router = AgentRouter(vault: vault, bearer: bearer)
+        try Settings.set(vault, Settings.cloudKey, on: false)
+        let r = router.handle(request("GET", "/api/v1/sync/status", token: bearer), transport: .tcp)
+        XCTAssertEqual(r.status, 200)
+        XCTAssertEqual(try JSON.parse(r.body)["cloudEnabled"]?.boolValue, false)
     }
 
     // MARK: - 认证边界

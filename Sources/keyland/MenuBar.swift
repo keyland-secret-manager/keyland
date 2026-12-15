@@ -780,7 +780,7 @@ final class MenuBarController: NSObject, NSMenuDelegate, NSSearchFieldDelegate, 
             complain("没装进 ~/.ssh：\(e)")
         case .success(let r):
             switch r {
-            case .installed(let path):
+            case .installed(let path, _):
                 flash("装进 ~/.ssh 了：\(path)（公钥在 \(path).pub）")
             case .alreadyInstalled(let path):
                 flash("已经装着了（同一把）：\(path)")

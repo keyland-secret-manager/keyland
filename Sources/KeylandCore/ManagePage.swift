@@ -301,6 +301,9 @@ public enum ManagePage {
         onclick="this.select()"> <button onclick="copy(${JSON.stringify(value).replace(/"/g, '&quot;')})">复制</button></p>` : '');
   }
   const dayLeft = ts => ts ? Math.ceil((ts - Date.now() / 1000) / 86400) : null;
+  // 按**本地时区**出 YYYY-MM-DD（toISOString 是 UTC：东八区显示早一天、保存逐次提前 —— issue #15）
+  const fmtDate = ts => { const d = new Date(ts * 1000);
+    return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); };
   const expiryCell = ts => {
     const d = dayLeft(ts);
     if (d === null) return '<span class="muted">—</span>';
@@ -440,7 +443,7 @@ public enum ManagePage {
     const a = byId(id) || {};
     const r = await modal('编辑 ' + esc(a.name || ''), `
       <div class="field">提示 <input name="hint" value="${esc(a.hint || '')}"></div>
-      <div class="field">到期（清空 = 不过期）<input type="date" name="expires" value="${a.expires ? new Date(a.expires * 1000).toISOString().slice(0, 10) : ''}"></div>`, '存');
+      <div class="field">到期（清空 = 不过期）<input type="date" name="expires" value="${a.expires ? fmtDate(a.expires) : ''}"></div>`, '存');
     if (!r) return;
     try {
       await api('PATCH', '/api/v1/keys/meta', {
@@ -544,7 +547,7 @@ public enum ManagePage {
     const a = byId(id) || {};
     const cell = document.getElementById('health-' + id);
     try {
-      const { findings } = await api('POST', '/api/v1/plugins/health', { name: a.name, project: a.project, env: a.env });
+      const { findings } = await api('POST', '/api/v1/plugins/health', { id, name: a.name, project: a.project, env: a.env });
       cell.innerHTML = findings.length
         ? findings.map(f => `<span class="${f.state === 'expiring' || f.state === 'expired' ? 'err' : 'ok'}"
             title="${esc(f.detail)}">${esc(f.plugin)}: ${esc(f.state)}</span>`).join(' ')
@@ -556,7 +559,7 @@ public enum ManagePage {
     const a = byId(id) || {};
     let steps;
     try {
-      const r = await api('POST', '/api/v1/plugins/steps', { name: a.name, project: a.project, env: a.env, reason: 'renew' });
+      const r = await api('POST', '/api/v1/plugins/steps', { id, name: a.name, project: a.project, env: a.env, reason: 'renew' });
       steps = r.steps || [];
     } catch (e) { steps = []; }
     const stepsHTML = steps.length ? steps.map((s, n) => `
@@ -579,7 +582,7 @@ public enum ManagePage {
         <button class="primary" onclick="renewFinish('${esc(id)}')">存新值</button>
       </div>`);
     d.querySelectorAll('input[name="we"]').forEach(el => {
-      if (a.expires) el.value = new Date(a.expires * 1000).toISOString().slice(0, 10);
+      if (a.expires) el.value = fmtDate(a.expires);
     });
   }
   async function renewFinish(id) {
@@ -591,7 +594,7 @@ public enum ManagePage {
     const hint = d.querySelector('[name="wh"]').value.trim();
     try {
       await api('PUT', '/api/v1/tokens', {
-        name: a.name, project: a.project, env: a.env, value, reason: 'renew',
+        id, name: a.name, project: a.project, env: a.env, value, reason: 'renew',
         expires: exp || null, hint,
       });
       toast('续期好了'); closeDrawer(); loadAll();
@@ -691,14 +694,53 @@ public enum ManagePage {
     };
     const name = document.getElementById('imp-name').value.trim();
     if (name) body.name = name;
+    await importBody(body);
+    return false;
+  }
+  // 冲突闭环（issue #12）：库里同名、~/.ssh 被占，都当场「覆盖 / 换名 / 取消」三选。
+  // 覆盖 ~/.ssh 前后端会把旧私钥与 .pub 备份成 0600 回滚副本。
+  async function importBody(body) {
     try {
       const r = await api('POST', '/api/v1/ssh-keys/import', body);
-      showMade(`<p class="ok">导入好了 <code>${esc(r.name)}</code> · ${esc(r.fingerprint || '')}${r.path ? ' —— 已装进 <code>' + esc(r.path) + '</code>' : ''}</p>`);
+      if (r.installConflict) {
+        const pick = await modal('装进 ~/.ssh 冲突', `
+          <p><code>${esc(r.installConflict.path)}</code> 被另一把 key 占着：<code>${esc(r.installConflict.occupant || '认不出')}</code></p>
+          <fieldset><legend>怎么办</legend>
+            <label><input type="radio" name="how" value="overwrite" checked> 覆盖装入（旧文件先备份成 0600 回滚副本）</label><br>
+            <label><input type="radio" name="how" value="rename"> 换个名字重新导入</label><br>
+            <label><input type="radio" name="how" value="keep"> 只留在库，不装</label>
+          </fieldset>`, '继续');
+        if (pick && pick.how === 'overwrite') {
+          body.installForce = true;
+          return importBody(body);
+        }
+        if (pick && pick.how === 'rename') {
+          const nm = await modal('换个名字', '<div class="field">新名字 <input name="name"></div>', '重新导入');
+          if (nm && nm.name) { body.name = nm.name; return importBody(body); }
+        }
+        showMade(`<p class="ok">导入好了 <code>${esc(r.name)}</code>（只留在库，没装进 ~/.ssh）</p>`);
+        hide('import-form'); loadAll();
+        return;
+      }
+      showMade(`<p class="ok">导入好了 <code>${esc(r.name)}</code> · ${esc(r.fingerprint || '')}${r.path ? ' —— 已装进 <code>' + esc(r.path) + '</code>' : ''}${(r.backups || []).length ? '<br>旧文件已备份：' + r.backups.map(b => '<code>' + esc(b) + '</code>').join('、') : ''}</p>`);
       hide('import-form'); loadAll();
     } catch (e) {
-      toast(String(e.message).includes('已经') ? e.message : '没导入：' + e.message);
+      if (String(e.message).includes('已经有另一把')) {
+        const pick = await modal('名字冲突', `
+          <p>${esc(e.message)}</p>
+          <fieldset><legend>怎么办</legend>
+            <label><input type="radio" name="how" value="overwrite" checked> 覆盖库里的条目（旧值进历史，可回滚）</label><br>
+            <label><input type="radio" name="how" value="rename"> 换个名字</label>
+          </fieldset>`, '继续');
+        if (pick && pick.how === 'overwrite') { body.force = true; return importBody(body); }
+        if (pick && pick.how === 'rename') {
+          const nm = await modal('换个名字', '<div class="field">新名字 <input name="name"></div>', '重新导入');
+          if (nm && nm.name) { body.name = nm.name; return importBody(body); }
+        }
+        return;
+      }
+      toast('没导入：' + e.message);
     }
-    return false;
   }
 
   // ---------- 同步（issue #5） ----------
@@ -754,39 +796,51 @@ public enum ManagePage {
       const r = await api('POST', '/api/v1/sync/push', body);
       d.querySelector('#push-out').innerHTML = `<p class="ok">推了 ${r.items} 条 →
         本地 <code>${esc(r.local)}</code>${r.cloud ? ' + 云端 <code>' + esc(r.cloud) + '</code>' : '（没有云目录，只写了本地）'}</p>`
+        + (r.storedAs ? `<p class="hint">口令已托管为 <code>${esc(r.storedAs)}</code>（每份备份各留一条，旧口令不覆盖）</p>` : '')
         + (r.passphrase ? `<p>口令（只显示这一次，抄进密码管理器）：</p>
            <p><input class="value-out" readonly value="${esc(r.passphrase)}" onclick="this.select()">
            <button onclick="copy(${JSON.stringify(r.passphrase).replace(/"/g, '&quot;')})">复制</button></p>` : '');
       loadSync();
     } catch (e) { d.querySelector('#push-out').innerHTML = `<p class="err">没推成：${esc(e.message)}</p>`; }
   }
-  // 拉取：先 dry-run 报告（写入/跳过/冲突），冲突逐条勾「云端赢」，再真拉
-  async function openPull(dry) {
-    let rep;
-    try {
-      rep = await api('POST', '/api/v1/sync/pull', { dryRun: true, mode: 'managed' });
-    } catch (e) { toast('预检失败：' + e.message); return; }
-    const conflicts = rep.conflicts || [];
-    const body = `
-      <p>来源：<code>${esc(rep.source)}</code>，共 ${rep.items} 条。</p>
-      <p>会写入 <b>${rep.written}</b> 条，跳过 <b>${rep.skipped}</b> 条${rep.overwritten && rep.overwritten.length ? '，覆盖 <b>' + rep.overwritten.length + '</b> 条' : ''}。</p>
-      ${conflicts.length ? `<p class="warn">冲突 ${conflicts.length} 条（两边值不一样）。默认本地赢；勾上的以云端为准：</p>
-        <ul>${conflicts.map(c => `<li><label><input type="checkbox" name="cf" value="${esc(c)}"> <code>${esc(c)}</code></label></li>`).join('')}</ul>`
-        : '<p class="ok">没有冲突。</p>'}
-      ${dry ? '' : `<p><button class="primary" onclick="doPull()">按上面的选择拉取合并</button></p>`}
-      <div id="pull-out"></div>`;
-    if (dry) openDrawer('拉取预检（dry-run，不动库）', body);
-    else openDrawer('拉取并合并', body);
+  // 拉取：先选口令来源（跨机/口令备份必须能输口令 —— issue #10），dry-run 报冲突，逐条勾「云端赢」再合并
+  function openPull(dry) {
+    openDrawer('拉取并合并', `
+      <div class="field">口令来源
+        <select name="mode" onchange="pullMode()">
+          <option value="managed">托管（本机 KEK 派生）</option>
+          <option value="manual">输入推送时的口令</option>
+        </select></div>
+      <div class="field" id="pull-pass" hidden>口令 <input name="passphrase" type="password"></div>
+      <p><button onclick="doPull(true)">预检（dry-run，不动库）</button>
+         <button class="primary" onclick="doPull(false)">拉取合并</button></p>
+      <div id="pull-out"></div>`);
   }
-  async function doPull() {
+  function pullMode() {
     const d = document.getElementById('drawer');
+    d.querySelector('#pull-pass').hidden = d.querySelector('[name="mode"]').value !== 'manual';
+  }
+  async function doPull(dry) {
+    const d = document.getElementById('drawer');
+    const body = { dryRun: dry, mode: d.querySelector('[name="mode"]').value };
+    if (body.mode === 'manual') body.passphrase = d.querySelector('[name="passphrase"]').value;
     const preferCloud = [...d.querySelectorAll('input[name="cf"]:checked')].map(el => el.value).join('\n');
+    if (preferCloud) body.preferCloud = preferCloud;
+    const out = d.querySelector('#pull-out');
+    out.innerHTML = '<p class="muted">拉取中…</p>';
     try {
-      const r = await api('POST', '/api/v1/sync/pull', { dryRun: false, mode: 'managed', preferCloud });
-      d.querySelector('#pull-out').innerHTML = `<p class="ok">拉好了：写入 ${r.written} 条，跳过 ${r.skipped} 条，
-        云端覆盖 ${(r.overwritten || []).length} 条。</p>`;
-      loadAll();
-    } catch (e) { d.querySelector('#pull-out').innerHTML = `<p class="err">没拉成：${esc(e.message)}</p>`; }
+      const r = await api('POST', '/api/v1/sync/pull', body);
+      const conflicts = r.conflicts || [];
+      out.innerHTML = `
+        <p>来源：<code>${esc(r.source)}</code>，共 ${r.items} 条${r.dryRun ? '（预检，没动库）' : ''}。</p>
+        <p>写入 <b>${r.written}</b> 条，跳过 <b>${r.skipped}</b> 条${(r.overwritten || []).length ? '，云端覆盖 <b>' + r.overwritten.length + '</b> 条' : ''}。</p>
+        ${r.dryRun && conflicts.length ? `<p class="warn">冲突 ${conflicts.length} 条（两边值不一样）。默认本地赢；勾上的以云端为准，再点「拉取合并」：</p>
+          <ul>${conflicts.map(c => `<li><label><input type="checkbox" name="cf" value="${esc(c)}"> <code>${esc(c)}</code></label></li>`).join('')}</ul>` : ''}
+        ${r.dryRun ? '' : '<p class="ok">拉好了。</p>'}`;
+      if (!r.dryRun) loadAll();
+    } catch (e) {
+      out.innerHTML = `<p class="err">没拉成：${esc(e.message)}</p>`;
+    }
   }
 
   // ---------- 设置抽屉 ----------
@@ -814,7 +868,17 @@ public enum ManagePage {
     try {
       await api('PATCH', '/api/v1/settings', { [key]: val });
       if (key === 'menuBar') document.getElementById('menubar-sw').checked = val;
-    } catch (e) { toast('设置没存上：' + e.message); }
+    } catch (e) {
+      toast('设置没存上：' + e.message);
+      // 没存上就把开关翻回去（拿服务端真状态）—— 501（没接登录项）也走这条（issue #16）
+      try {
+        const s = await api('GET', '/api/v1/settings');
+        if (key in s) {
+          document.querySelectorAll('[name="' + key + '"]').forEach(el => { el.checked = !!s[key]; });
+          if (key === 'menuBar') document.getElementById('menubar-sw').checked = !!s.menuBar;
+        }
+      } catch {}
+    }
   }
   async function checkUpdate() {
     const out = document.getElementById('upd-out');

@@ -211,6 +211,31 @@ final class BackupTests: XCTestCase {
 
     // MARK: - 快照与恢复
 
+    /// issue #9：sync_scope 进备份、恢复带回来；老备份没这字段解得开、恢复按 shared 兜底。
+    func testSyncScopeSurvivesBackup() throws {
+        let vault = try makeVault(makePaths())
+        _ = try vault.addItem(slug: "default", kind: .token, name: "LOCAL", value: Data("v".utf8),
+                              environment: "dev", syncScope: "local", actor: "test")
+        _ = try vault.addItem(slug: "default", kind: .token, name: "SHARED", value: Data("v".utf8),
+                              environment: "dev", syncScope: "shared", actor: "test")
+        let manifest = try Backup.snapshot(of: vault)
+        let fresh = try makeVault(makePaths())
+        _ = try Backup.restore(manifest, into: fresh, mode: .replace, dryRun: false)
+        XCTAssertEqual(try fresh.item(slug: "default", name: "LOCAL", kind: .token, environment: "dev")?.syncScope,
+                       "local", "仅本机条目恢复后还得是仅本机 —— 不然下次 push 就漏出去了")
+        XCTAssertEqual(try fresh.item(slug: "default", name: "SHARED", kind: .token, environment: "dev")?.syncScope,
+                       "shared")
+
+        // 老备份没 sync_scope 字段：JSON 解得开（nil），恢复按 shared 兜底
+        let legacyJSON = Data(#"{"install_id":"x","schema":1,"created_at":0,"items":[{"project":"p","env":"dev","kind":"token","name":"OLD","expires_at":null,"value_b64":"dg=="}]}"#.utf8)
+        let legacy = try JSONDecoder().decode(BackupManifest.self, from: legacyJSON)
+        XCTAssertNil(legacy.items[0].syncScope, "老备份没这字段")
+        let v3 = try makeVault(makePaths())
+        _ = try Backup.restore(legacy, into: v3, mode: .replace, dryRun: false)
+        XCTAssertEqual(try v3.item(slug: "p", name: "OLD", kind: .token, environment: "dev")?.syncScope,
+                       "shared", "老备份恢复默认 shared")
+    }
+
     func testSnapshotThenRestoreIntoFreshVault() throws {
         let vault = try makeVault(makePaths())
         _ = try vault.addItem(slug: "work", kind: .token, name: "GITHUB_TOKEN", value: Data("ghp_x".utf8),

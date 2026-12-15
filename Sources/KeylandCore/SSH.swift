@@ -440,7 +440,7 @@ public enum SSHKey {
     /// 也是**私钥的唯一出口**。重名先认是不是同一把（内容哈希）：
     /// 同一把 = 幂等成功；**另一把占着名 = conflict（带对方指纹）**，盖不盖由人定（`force` 直接盖）。
     public enum DotSSHOutcome: Sendable, Equatable {
-        case installed(path: String)
+        case installed(path: String, backups: [String]) // backups = 盖之前旧私钥/公钥的 0600 回滚副本
         case alreadyInstalled(path: String)              // 同一把，本来就装着
         case conflict(path: String, occupant: String)    // 另一把 key 占着名（occupant = 对方指纹）
     }
@@ -467,11 +467,24 @@ public enum SSHKey {
             let occupant = (try? SSHKey.parsePrivate(existing))?.fingerprint ?? "认不出的文件"
             guard force else { return .conflict(path: keyPath, occupant: occupant) }
         }
+        // 盖另一把 key 之前先备份旧私钥与 .pub（issue #12：换机覆盖后旧服务失联要能回去）。0600 回滚副本。
+        var backups: [String] = []
+        if fm.fileExists(atPath: keyPath) {
+            let fmt = DateFormatter()
+            fmt.dateFormat = "yyyyMMdd-HHmmss"
+            let stamp = fmt.string(from: Date())
+            for src in [keyPath, keyPath + ".pub"] where fm.fileExists(atPath: src) {
+                let bak = src + "." + stamp + ".bak"
+                try? fm.copyItem(atPath: src, toPath: bak)
+                try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: bak)
+                if fm.fileExists(atPath: bak) { backups.append(bak) }
+            }
+        }
         try privatePEM.write(to: URL(fileURLWithPath: keyPath))
         try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: keyPath)
         try Data((publicLine + "\n").utf8).write(to: URL(fileURLWithPath: keyPath + ".pub"))
         try fm.setAttributes([.posixPermissions: 0o644], ofItemAtPath: keyPath + ".pub")
-        return .installed(path: keyPath)
+        return .installed(path: keyPath, backups: backups)
     }
     /// 公钥进 iCloud Drive 的 `keyland/ssh/<name>.pub`（0644）。
     /// 公钥是公开材料，随便进同步盘；**私钥永远不进任何同步盘**（DESIGN §5）。
