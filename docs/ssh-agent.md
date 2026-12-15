@@ -30,8 +30,8 @@
 |---|---|
 | 给服务器 / GitHub 授权 | `keyland install ssh --name X --target user@host`，或 `export ssh --name X --icloud`（公钥进 iCloud Drive） |
 | 自己另一台机器用同一把私钥 | `keyland sync push` → 另一台 `sync pull`（加密容器） |
-| 装进别的应用（1Password / Secretive 那类） | 菜单栏 **⌥-「分享…」**（私钥要两步确认，只分享导出的文件），或 `export ssh --dest` |
-| 装进 iPhone 上的 SSH 应用（moshi / Shellfish） | 菜单栏点一行**复制到剪贴板**（通用剪贴板跨设备）→ 粘贴；或 ⌥-分享 → AirDrop 文件 |
+| 装进别的应用（1Password / Secretive 那类） | **不提供私钥导出**（M17：私钥唯一出口是 `~/.ssh`）。它们要的公钥走菜单「分享…」或 `export public`；私钥落盘仅 `export ssh --dest`（自动化/应急旁路） |
+| 手机 SSH 应用（moshi / Shellfish） | 不提供私钥导出；复用它们自己的钥匙，或把**公钥**带过去（「分享…」/ iCloud 的 `keyland/ssh/`）。iOS 轻客户端路线见 [roadmap](roadmap.md) |
 
 **Apple 自家的 iCloud 钥匙串 SSH 通道，第三方进不去**（2026-12 核实）：
 

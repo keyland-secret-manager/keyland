@@ -196,16 +196,16 @@ public enum ManagePage {
       const rows = items.filter(i => !q ||
         (i.name + ' ' + i.project + ' ' + i.environment + ' ' + (i.hint || '')).toLowerCase().includes(q));
       document.getElementById('rows').innerHTML = rows.map(i => `
-        <tr>
+        <tr data-id="${esc(i.id)}">
           <td>${esc(i.name)}</td>
           <td>${esc(i.kind)}</td>
           <td class="muted">${esc(i.project)} / ${esc(i.environment)}</td>
           <td class="hint">${esc(i.hint || '—')}${i.expiresAt ? ' · 到期 ' + new Date(i.expiresAt * 1000).toLocaleDateString() : ''}</td>
           <td class="row-actions">
-            ${i.kind === 'ssh_key' ? `<button onclick="pub('${esc(i.name)}','${esc(i.environment)}')">复制公钥</button>
-            <button onclick="install('${esc(i.name)}','${esc(i.environment)}')">装进 ~/.ssh</button>
-            <button onclick="toIcloud('${esc(i.name)}','${esc(i.environment)}')">公钥进 iCloud</button>` : ''}
-            <button onclick="del('${esc(i.name)}','${esc(i.environment)}','${esc(i.kind)}')">删</button>
+            ${i.kind === 'ssh_key' ? `<button onclick="pub('${esc(i.name)}','${esc(i.environment)}','${esc(i.project)}')">复制公钥</button>
+            <button onclick="install('${esc(i.name)}','${esc(i.environment)}','${esc(i.project)}')">装进 ~/.ssh</button>
+            <button onclick="toIcloud('${esc(i.name)}','${esc(i.environment)}','${esc(i.project)}')">公钥进 iCloud</button>` : ''}
+            <button onclick="del('${esc(i.name)}','${esc(i.environment)}','${esc(i.kind)}','${esc(i.project)}')">删</button>
           </td>
         </tr>`).join('') || '<tr><td colspan="5" class="muted">没有条目</td></tr>';
     } catch (e) { toast('读不到：' + e.message); }
@@ -261,38 +261,38 @@ public enum ManagePage {
     return false;
   }
 
-  async function pub(name, env) {
+  async function pub(name, env, project) {
     try {
-      const v = (await api('POST', '/api/v1/ssh-keys/public', { name, env })).publicKey;
+      const v = (await api('POST', '/api/v1/ssh-keys/public', { name, env, project })).publicKey;
       if (!(await copy(v))) showMade('<p>公钥：</p>', v);
     } catch (e) { toast('取公钥失败：' + e.message); }
   }
 
-  async function toIcloud(name, env) {
+  async function toIcloud(name, env, project) {
     try {
-      const r = await api('POST', '/api/v1/ssh-keys/install', { name, env, dotssh: false, icloud: true });
+      const r = await api('POST', '/api/v1/ssh-keys/install', { name, env, project, dotssh: false, icloud: true });
       toast('公钥进 iCloud 了：' + r.icloudPath);
     } catch (e) { toast('没放上去：' + e.message); }
   }
 
-  async function install(name, env, force = false) {
+  async function install(name, env, project, force = false) {
     try {
-      const r = await api('POST', '/api/v1/ssh-keys/install', { name, env, force });
+      const r = await api('POST', '/api/v1/ssh-keys/install', { name, env, project, force });
       toast(force ? '覆盖了：' + r.path : '装好了：' + r.path);
     } catch (e) {
       // 409 = 重名且是另一把 key（标准公私钥语义：同一把是幂等的，不会走到这）
       if (String(e.message).includes('占着')) {
-        if (confirm(e.message + '\n\n确定 = 覆盖它；取消 = 不动')) install(name, env, true);
+        if (confirm(e.message + '\n\n确定 = 覆盖它；取消 = 不动')) install(name, env, project, true);
       } else { toast('没装上：' + e.message); }
     }
   }
 
-  async function del(name, env, kind) {
+  async function del(name, env, kind, project) {
     // ssh：先列"装出去的副本"问要不要一起删（✓ = 内容哈希一致，✗ = 用户改过不碰）
     let purge = false;
     if (kind === 'ssh_key') {
       try {
-        const { copies } = await api('POST', '/api/v1/ssh-keys/copies', { name, env });
+        const { copies } = await api('POST', '/api/v1/ssh-keys/copies', { name, env, project });
         if (copies.length) {
           const list = copies.map(c => `  ${c.matches ? '✓' : '✗'} ${c.path}${c.matches ? '' : '（内容不一样，不碰）'}`).join('\n');
           purge = confirm(`装出去的副本：\n${list}\n\n确定 = 条目和 ✓ 副本一起删；取消 = 只删条目`);
@@ -301,7 +301,7 @@ public enum ManagePage {
     }
     if (!confirm(`删掉 ${name} 的条目？${purge ? '（副本一起删）' : ''}不可恢复（旧值进 item_history 供审计）。`)) return;
     try {
-      const r = await api('DELETE', '/api/v1/keys', { name, env, purge });
+      const r = await api('DELETE', '/api/v1/keys', { name, env, project, purge });
       toast('删了 ' + name + ((r.deletedCopies || []).length ? `，副本 ${r.deletedCopies.length} 份也删了` : ''));
       load();
     } catch (e) { toast('没删掉：' + e.message); }
@@ -391,11 +391,17 @@ public enum ManagePage {
 
   // 管理页深链：#item=名字 → 滚到那行并高亮（菜单 ssh 子项「在管理页打开」用它）
   function highlight(retry = 3) {
-    const name = new URLSearchParams(location.hash.slice(1)).get('item');
-    if (!name) return;
-    const tr = [...document.querySelectorAll('#rows tr')].find(r => r.cells[0]?.textContent === name);
+    const params = new URLSearchParams(location.hash.slice(1));
+    const tab = params.get('tab');
+    if (tab) showTab(tab);
+    // 深链按条目 id 定位（issue #2）：同名不同项目/环境也不点错行；老的 #item=名字 兜底
+    const id = params.get('id');
+    const name = params.get('item');
+    const tr = id
+      ? document.querySelector(`#rows tr[data-id="${CSS.escape(id)}"]`)
+      : name ? [...document.querySelectorAll('#rows tr')].find(r => r.cells[0]?.textContent === name) : null;
     if (tr) { tr.classList.add('hi'); tr.scrollIntoView({ block: 'center' }); }
-    else if (retry > 0) setTimeout(() => highlight(retry - 1), 250);
+    else if ((id || name) && retry > 0) setTimeout(() => highlight(retry - 1), 250);
   }
   highlight();
   document.getElementById('q').addEventListener('input', load);

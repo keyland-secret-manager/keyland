@@ -35,7 +35,7 @@ public struct AgentRouter {
         }
     }
 
-    public static let version = "0.3.11"
+    public static let version = "0.3.12"
 
     public let vault: Vault
     public let bearer: String
@@ -192,7 +192,9 @@ public struct AgentRouter {
               let name = body["name"]?.stringValue, !name.isEmpty else {
             return .apiError(400, "要 name（条目名）")
         }
-        let project = body["project"]?.stringValue ?? "default"
+        guard let project = body["project"]?.stringValue, !project.isEmpty else {
+            return .apiError(400, "要 project（条目所在项目，不再静默回退 default —— issue #2）")
+        }
         let env = body["env"]?.stringValue ?? Environment.default
         let typeRaw = body["type"]?.stringValue ?? SSHKey.KeyType.ed25519.rawValue
         guard let type = SSHKey.KeyType(rawValue: typeRaw) else {
@@ -227,7 +229,9 @@ public struct AgentRouter {
               let name = body["name"]?.stringValue, !name.isEmpty else {
             return .apiError(400, "要 name（条目名）")
         }
-        let project = body["project"]?.stringValue ?? "default"
+        guard let project = body["project"]?.stringValue, !project.isEmpty else {
+            return .apiError(400, "要 project（条目所在项目，不再静默回退 default —— issue #2）")
+        }
         let env = body["env"]?.stringValue ?? Environment.default
         let formatID = body["format"]?.stringValue ?? "hex32"
         var expiresAt: Int?
@@ -265,7 +269,9 @@ public struct AgentRouter {
               let name = body["name"]?.stringValue, !name.isEmpty else {
             return .apiError(400, "要 name（条目名）")
         }
-        let project = body["project"]?.stringValue ?? "default"
+        guard let project = body["project"]?.stringValue, !project.isEmpty else {
+            return .apiError(400, "要 project（条目所在项目，不再静默回退 default —— issue #2）")
+        }
         let env = body["env"]?.stringValue ?? Environment.default
         do {
             guard let item = try vault.item(slug: project, name: name, kind: .sshKey, environment: env) else {
@@ -288,7 +294,9 @@ public struct AgentRouter {
               let name = body["name"]?.stringValue, !name.isEmpty else {
             return .apiError(400, "要 name（条目名）")
         }
-        let project = body["project"]?.stringValue ?? "default"
+        guard let project = body["project"]?.stringValue, !project.isEmpty else {
+            return .apiError(400, "要 project（条目所在项目，不再静默回退 default —— issue #2）")
+        }
         let env = body["env"]?.stringValue ?? Environment.default
         do {
             guard let item = try vault.item(slug: project, name: name, kind: .sshKey, environment: env) else {
@@ -466,7 +474,9 @@ public struct AgentRouter {
               let name = body["name"]?.stringValue, !name.isEmpty else {
             return .apiError(400, "要 name（条目名）")
         }
-        let project = body["project"]?.stringValue ?? "default"
+        guard let project = body["project"]?.stringValue, !project.isEmpty else {
+            return .apiError(400, "要 project（条目所在项目，不再静默回退 default —— issue #2）")
+        }
         let env = body["env"]?.stringValue ?? Environment.default
         do {
             guard let item = try vault.item(slug: project, name: name, kind: .sshKey, environment: env) else {
@@ -488,7 +498,9 @@ public struct AgentRouter {
               let name = body["name"]?.stringValue, !name.isEmpty else {
             return .apiError(400, "要 name（条目名）")
         }
-        let project = body["project"]?.stringValue ?? "default"
+        guard let project = body["project"]?.stringValue, !project.isEmpty else {
+            return .apiError(400, "要 project（条目所在项目，不再静默回退 default —— issue #2）")
+        }
         let env = body["env"]?.stringValue ?? Environment.default
         let kind = body["kind"]?.stringValue.flatMap(ItemKind.init(rawValue:))
         let purge = body["purge"]?.boolValue ?? false

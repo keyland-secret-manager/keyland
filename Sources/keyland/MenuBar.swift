@@ -590,7 +590,7 @@ final class MenuBarController: NSObject, NSMenuDelegate, NSSearchFieldDelegate, 
     /// 网络+解包在后台线，换完把旧实例收掉 —— 先退干净，新包才起得来。
     @objc private func installUpdate(_ sender: NSMenuItem) {
         statusItem?.menu?.cancelTracking()
-        complain("正在下载并校验更新…")
+        flash("正在下载并校验更新…")
         Thread.detachNewThread { [weak self] in
             do {
                 try Update.install(current: Semver(AgentRouter.version)!) { _ in }
@@ -780,6 +780,11 @@ final class MenuBarController: NSObject, NSMenuDelegate, NSSearchFieldDelegate, 
 
     @objc private func installToICloudRow(_ sender: NSMenuItem) {
         guard let tag = sender.representedObject as? RowTag else { return }
+        // 云开关照旧把门（issue #3）：关了就不往 iCloud 放，和 API 侧同一条规矩
+        guard Settings.isOn(vault, Settings.cloudKey) else {
+            complain("云开关是关的（keyland config cloud on 才往 iCloud 放东西）")
+            return
+        }
         statusItem?.menu?.cancelTracking()
         let out: Result<String, Error> = service.onWork {
             do {
@@ -809,8 +814,8 @@ final class MenuBarController: NSObject, NSMenuDelegate, NSSearchFieldDelegate, 
                 guard let bearer = try vault.apiBearer(), !bearer.isEmpty else {
                     throw KeylandError("没有 bearer（keyland init）")
                 }
-                let name = tag.name.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? tag.name
-                return .success("http://127.0.0.1:\(port)/manage#token=\(bearer)&item=\(name)")
+                // 深链按条目 id 定位（issue #2）：同名不同项目/环境也能点准那一行
+                return .success("http://127.0.0.1:\(port)/manage#token=\(bearer)&tab=manage&id=\(tag.id)")
             } catch { return .failure(error) }
         }
         switch got {
@@ -854,9 +859,9 @@ final class MenuBarController: NSObject, NSMenuDelegate, NSSearchFieldDelegate, 
     }
 
     private func complain(_ message: String) {
-        NSLog("keyland: 复制失败 %@", message)
+        NSLog("keyland: 没做成 %@", message)
         let alert = NSAlert()
-        alert.messageText = "复制失败"
+        alert.messageText = "没做成"
         alert.informativeText = message
         alert.runModal()
     }

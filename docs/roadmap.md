@@ -6,7 +6,7 @@
 |---|---|
 | M1–M4 | 加密库、OpenSSH agent、Infisical 只读兼容面、菜单栏、定期 job、审计、打包成 `.app` |
 | M5 | token 形状表（本地能造四类、provider 只校验）、`set`/`rotate`/`history`/`expires`、插件钩子（[plugins](plugins.md)）、多设备同步（[backup](backup.md)）、更新监测 |
-| M6–M10 | 通知检测、SSH 分发（`install --target` / `--icloud` / ⌥-分享）、一个 `.app` 发版 + `keyland link`、菜单栏/云两个开关、GitHub 更新监测 |
+| M6–M10 | 通知检测、SSH 分发（`install --target` / `--icloud` / 装进 `~/.ssh`）、一个 `.app` 发版 + `keyland link`、菜单栏/云两个开关、GitHub 更新监测 |
 
 ## 在做（要等外部条件）
 
@@ -19,7 +19,7 @@
 
 | 事项 | 为什么值得 |
 |---|---|
-| iOS 轻客户端（列表 + 复制到剪贴板） | 给 moshi/Shellfish 那类应用导入；交互锁死在"列表 + 复制"，不做重机制 |
+| iOS 轻客户端（列表 + 复制公钥） | 把公钥带给 moshi/Shellfish 那类应用；交互锁死在"列表 + 复制"，不做重机制（私钥不出库，M17） |
 | RSA / ECDSA 的 agent 签名 | 现在只签 ed25519；要手写 `ssh-rsa` blob 与 DER↔raw，必须配 `ssh-keygen` 交叉验证 |
 | `keyland run -- NAME=… -- cmd` | 比 `get > 环境变量` 少一次明文落地 |
 | `keyland import ssh-dir` / `import infisical` | 首次迁移最烦的一步 |

@@ -201,7 +201,7 @@ final class JobsTests: XCTestCase {
         XCTAssertTrue(lines[0].contains("telemetry"), "\(lines)")
         XCTAssertTrue(lines[0].contains("不认识的 job 类型"), "\(lines)")
         let j = try vault.allJobs().first!
-        XCTAssertEqual(j.status, .failed)
+        XCTAssertEqual(j.status, .pending, "失败不再写死 failed（issue #1）：回 pending、推后重试")
         XCTAssertNotNil(j.lastError)
         XCTAssertEqual(j.runAt, now + 3600, "失败也得把下次推开，不能每一轮都撞同一块石头")
         XCTAssertEmpty(try r.tick(now: now), "推开之后同一刻不该再跑")
@@ -219,6 +219,37 @@ final class JobsTests: XCTestCase {
 
         let watch = ExpiryScan.watchables(try vault.items(), now: now)
         XCTAssertEqual(watch.map(\.item.name), ["SOON"], "发过提醒不等于菜单里就不显示了")
+    }
+    /// issue #1：失败的 job 要**还会被捞起来**（回 pending + 推后 5 分钟），不是写死 failed 就没人管；
+    /// 老库遗留的 failed 行也要复活，不另插重复行。
+    func testFailedJobRetriesAndLegacyFailedRowsRevive() throws {
+        let dir = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("kl-jobs-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let vault = try Vault(paths: VaultPaths(dir: dir), keys: StaticKEKProvider(kek: kekBytes))
+        let t = Util.now()
+        try vault.ensureJobs(now: t)
+
+        // 抢一个，失败收尾 → 回 pending、记 last_error、run_at 推后
+        let job = try XCTUnwrap(vault.claimJob(now: t))
+        try vault.finishJob(id: job.id, nextRunAt: t + 60, error: "boom")
+        let row = try XCTUnwrap(vault.db.rows("SELECT status, run_at, last_error FROM job WHERE id = ?", [.int(job.id)]).first)
+        XCTAssertEqual(row.text("status"), "pending", "失败要回 pending（issue #1）")
+        XCTAssertEqual(row.text("last_error"), "boom")
+        XCTAssertGreaterThanOrEqual(row.int("run_at") ?? 0, t + 300, "run_at 至少推后 5 分钟，到点照跑")
+
+        // 老库留下的 failed 行：复活成 pending，不另插重复行
+        try vault.db.run("UPDATE job SET status = 'failed' WHERE id = ?", [.int(job.id)])
+        func rowsForKind() throws -> [(id: Int, status: String)] {
+            try vault.db.rows("SELECT id, status FROM job WHERE kind = ?", [.text(job.kind?.rawValue ?? "")])
+                .map { ($0.int("id") ?? 0, $0.text("status") ?? "") }
+        }
+        let before = try rowsForKind().count
+        try vault.ensureJobs(now: t + 500)
+        let after = try rowsForKind()
+        XCTAssertEqual(after.count, before, "不该多插重复行")
+        XCTAssertEqual(after.first?.status, "pending", "failed 残行要复活成 pending")
     }
 }
 

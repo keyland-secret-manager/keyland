@@ -84,9 +84,16 @@ extension Vault {
     public func ensureJobs(now: Int = Util.now()) throws -> Int {
         var inserted = 0
         for kind in JobKind.allCases {
-            let has = try db.first("SELECT 1 AS x FROM job WHERE kind = ? AND status IN ('pending','running')",
-                                   [.text(kind.rawValue)]) != nil
-            guard !has else { continue }
+            // 有行就复用：老库可能留着旧版的 failed 行（当年失败不重试留下的）——
+            // 复活它，别再插一条重复行（issue #1 的"重启残留脏行"）。
+            if let old = try db.first("SELECT id, status FROM job WHERE kind = ? ORDER BY id LIMIT 1",
+                                      [.text(kind.rawValue)]) {
+                let id = old.int("id") ?? 0
+                if ["pending", "running"].contains(old.text("status") ?? "") == false {
+                    try db.run("UPDATE job SET status = 'pending', run_at = ? WHERE id = ?", [.int(now), .int(id)])
+                }
+                continue
+            }
             try db.run("INSERT INTO job(kind, payload, run_at, status, attempts, created_at) VALUES(?, NULL, ?, 'pending', 0, ?)",
                        [.text(kind.rawValue), .int(now), .int(now)])
             inserted += 1
@@ -114,10 +121,12 @@ extension Vault {
     }
 
     /// 跑完就回到 pending 并把 `run_at` 推到下一次；定期 job 不发"完成"状态。
+    /// **失败也回 pending**（issue #1）：只记 `last_error`、`run_at` 推后 5 分钟重试 ——
+    /// 以前写 `failed` 就永远没人再捞它（claim 只认 pending），一次断网就废一个 job。
     func finishJob(id: Int, nextRunAt: Int, error: String?) throws {
-        try db.run("UPDATE job SET status = ?, run_at = ?, last_error = ? WHERE id = ?",
-                   [.text(error == nil ? JobStatus.pending.rawValue : JobStatus.failed.rawValue),
-                    .int(nextRunAt),
+        let retry = max(nextRunAt, Util.now() + 300)
+        try db.run("UPDATE job SET status = 'pending', run_at = ?, last_error = ? WHERE id = ?",
+                   [.int(error == nil ? nextRunAt : retry),
                     error.map { Bind.text($0) } ?? .null,
                     .int(id)])
     }
