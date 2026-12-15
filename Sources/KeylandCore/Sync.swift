@@ -32,9 +32,10 @@ public enum Sync {
     public static func push(vault: Vault, store: BackupStore,
                             key: Data, kdf: BackupKDF, rounds: UInt32, salt: Data?,
                             keepLocal: Int = BackupRetention.local,
-                            keepCloud: Int = BackupRetention.cloud, toCloud: Bool = true) throws
+                            keepCloud: Int = BackupRetention.cloud, toCloud: Bool = true,
+                            only: ((Item) -> Bool)? = nil) throws
         -> (local: URL, cloud: URL?, items: Int) {
-        let manifest = try Backup.snapshot(of: vault)
+        let manifest = try Backup.snapshot(of: vault, only: only)
         let bytes = try Backup.seal(manifest, key: key, kdf: kdf, rounds: rounds, salt: salt)
         let local = try store.write(bytes, prefix: "keyland")
         let cloud = toCloud ? try store.copyToCloud(local, keep: keepCloud) : nil
@@ -46,7 +47,7 @@ public enum Sync {
     /// 拉一份下来并 merge 进本地。`file` 不给就用云端最新那份；iCloud 上的占位文件先下载。
     /// `dryRun` 走 `restore` 的同一条路，只报不动手，也不记 last-pull。
     public static func pull(vault: Vault, store: BackupStore, key: Data,
-                            file: URL? = nil, dryRun: Bool = false) throws
+                           file: URL? = nil, dryRun: Bool = false, prefer: [String: String] = [:]) throws
         -> (source: URL, report: Backup.RestoreReport, items: Int) {
         let source: URL
         if let file {
@@ -63,7 +64,7 @@ public enum Sync {
             throw KeylandError("读不到 \(source.path)")
         }
         let manifest = try Backup.open(bytes, key: key)
-        let report = try Backup.restore(manifest, into: vault, mode: .merge, dryRun: dryRun)
+        let report = try Backup.restore(manifest, into: vault, mode: .merge, dryRun: dryRun, prefer: prefer)
         if !dryRun { try vault.setMeta("sync:last-pull", String(Util.now())) }
         return (source, report, manifest.items.count)
     }

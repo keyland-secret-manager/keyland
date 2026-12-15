@@ -20,11 +20,10 @@ public struct BackupItem: Sendable, Equatable, Codable {
     public var name: String
     public var publicHint: String?
     public var expiresAt: Int?
-    public var rotationDueAt: Int?
     public var valueBase64: String
 
     public init(projectSlug: String, environment: String, kind: String, name: String,
-                publicHint: String?, expiresAt: Int?, rotationDueAt: Int?, valueBase64: String)
+                publicHint: String?, expiresAt: Int?, valueBase64: String)
     {
         self.projectSlug = projectSlug
         self.environment = environment
@@ -32,7 +31,6 @@ public struct BackupItem: Sendable, Equatable, Codable {
         self.name = name
         self.publicHint = publicHint
         self.expiresAt = expiresAt
-        self.rotationDueAt = rotationDueAt
         self.valueBase64 = valueBase64
     }
 
@@ -43,7 +41,6 @@ public struct BackupItem: Sendable, Equatable, Codable {
         case name
         case publicHint = "hint"
         case expiresAt = "expires_at"
-        case rotationDueAt = "rotation_due_at"
         case valueBase64 = "value_b64"
     }
 
@@ -296,13 +293,15 @@ public enum Backup {
 
     /// 整库快照成 manifest。**任何一条解不开就整体失败**:一份悄悄少了条目的备份比备份失败更危险。
     ///
-    /// 注意 `rotationDueAt`:目前 `Vault.addItem` 不收这个字段(库里该列恒为 NULL),所以它只是被带在
-    /// 容器里往下传,恢复时落不回库。等哪天有轮换策略了再补写入路径。
-    public static func snapshot(of vault: Vault) throws -> BackupManifest {
+    /// （`rotation_due_at` 死列已清（issue #6）：备份只围着 `expires_at` 转。）
+    /// - Parameter only: 作用域过滤（issue #5）：`Sync.push` 只出 `shared` 条目；本地灾备不传 = 全量。
+    public static func snapshot(of vault: Vault,
+                                only: ((Item) -> Bool)? = nil) throws -> BackupManifest {
         let all = try vault.items()
         var out: [BackupItem] = []
         out.reserveCapacity(all.count)
         for it in all {
+            if let only, !only(it) { continue }
             var plain: Data
             do {
                 plain = try vault.plaintext(of: it)
@@ -314,7 +313,6 @@ public enum Backup {
                 BackupItem(projectSlug: it.projectSlug, environment: it.environment,
                            kind: it.kind.rawValue, name: it.name,
                            publicHint: it.publicHint, expiresAt: it.expiresAt,
-                           rotationDueAt: it.rotationDueAt,
                            valueBase64: plain.base64EncodedString())
             )
             Util.wipe(&plain)
@@ -336,12 +334,15 @@ public enum Backup {
         public var skipped: Int
         /// `project/env/kind/name`,merge 下"备份与库里不一样"的那些 —— 我们没覆盖它们。
         public var conflicts: [String]
+        /// 逐条选了「云端赢」而被覆盖的（issue #5）。
+        public var overwritten: [String]
         public var dryRun: Bool
 
-        public init(written: Int, skipped: Int, conflicts: [String], dryRun: Bool) {
+        public init(written: Int, skipped: Int, conflicts: [String], dryRun: Bool, overwritten: [String] = []) {
             self.written = written
             self.skipped = skipped
             self.conflicts = conflicts
+            self.overwritten = overwritten
             self.dryRun = dryRun
         }
     }
@@ -349,9 +350,8 @@ public enum Backup {
     /// 恢复。**两遍**:第一遍只校验,第二遍才写库。任何一条不过就抛错,库里一条都不动 ——
     /// 半恢复的库比不恢复难收拾得多。
     ///
-    /// `rotationDueAt` 落不回库,原因见 `snapshot`。
     public static func restore(_ manifest: BackupManifest, into vault: Vault,
-                               mode: RestoreMode, dryRun: Bool) throws -> RestoreReport
+                               mode: RestoreMode, dryRun: Bool, prefer: [String: String] = [:]) throws -> RestoreReport
     {
         guard manifest.schemaVersion <= Vault.schemaVersion else {
             throw KeylandError("这份备份的库结构是 v\(manifest.schemaVersion),当前 keyland 只到 v\(Vault.schemaVersion)。"
@@ -415,7 +415,14 @@ public enum Backup {
                 var cur = try vault.plaintext(of: existing)
                 let same = cur == p.value
                 Util.wipe(&cur)
-                if same { rep.skipped += 1 } else { rep.conflicts.append(p.item.coordinate) }
+                if same {
+                    rep.skipped += 1
+                } else if prefer[p.item.coordinate] == "cloud" {
+                    rep.overwritten.append(p.item.coordinate)
+                    rep.written += 1
+                } else {
+                    rep.conflicts.append(p.item.coordinate)
+                }
             }
             return rep
         }
@@ -437,8 +444,17 @@ public enum Backup {
                 var cur = try vault.plaintext(of: existing)
                 let same = cur == p.value
                 Util.wipe(&cur)
-                if same { rep.skipped += 1 } else { rep.conflicts.append(p.item.coordinate) }
-                continue // merge 不覆盖:冲突的保持库里原值,由人决定
+                if same {
+                    rep.skipped += 1
+                } else if prefer[p.item.coordinate] == "cloud" {
+                    // 逐条选了云端版本（issue #5）：覆盖库里这条。
+                    _ = try vault.update(item: existing, to: p.value, reason: "sync-pull（选云端）", actor: "restore")
+                    rep.overwritten.append(p.item.coordinate)
+                    rep.written += 1
+                } else {
+                    rep.conflicts.append(p.item.coordinate)
+                }
+                continue // 有主的不走下面的新增
             }
             try vault.ensureProject(slug: p.item.projectSlug)
             _ = try vault.addItem(slug: p.item.projectSlug, kind: p.kind, name: p.item.name, value: p.value,

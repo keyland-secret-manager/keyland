@@ -614,14 +614,20 @@ final class MenuBarController: NSObject, NSMenuDelegate, NSSearchFieldDelegate, 
         a.addButton(withTitle: "造一把")
         a.addButton(withTitle: "取消")
         guard a.runModal() == .alertFirstButtonReturn else { return }
-        let name = field.stringValue.trimmingCharacters(in: .whitespaces)
-        guard !name.isEmpty else { complain("名字不能为空"); return }
-        let done: Result<(fp: String, pub: String, pem: Data), Error> = service.onWork {
+        let rawName = field.stringValue.trimmingCharacters(in: .whitespaces)
+        // 留空名字 = OpenSSH 默认名 id_ed25519（重名加 _2）—— issue #8：落盘后 ssh 不用 -i 也命中。
+        // 读库走 agent 队列（§6.2），所以名字也在 onWork 里定。
+        let done: Result<(fp: String, pub: String, pem: Data, name: String), Error> = service.onWork {
             do {
+                var name = rawName
+                if name.isEmpty {
+                    let existing = try vault.items(slug: "default", environment: Environment.default)
+                    name = SSHKey.uniqueName(SSHKey.defaultName(for: .ed25519)) { n in existing.contains { $0.name == n } }
+                }
                 let made = try SSHKey.generate(.ed25519, comment: "keyland \(name)")
                 _ = try vault.addItem(slug: "default", kind: .sshKey, name: name,
                                       value: made.privatePEM, hint: made.fingerprint, actor: "menu")
-                return .success((made.fingerprint, made.publicLine, made.privatePEM))
+                return .success((made.fingerprint, made.publicLine, made.privatePEM, name))
             } catch { return .failure(error) }
         }
         switch done {
@@ -629,7 +635,7 @@ final class MenuBarController: NSObject, NSMenuDelegate, NSSearchFieldDelegate, 
             complain("没建成：\(e)")
         case .success(let made):
             let b = NSAlert()
-            b.messageText = "造好了 \(name)"
+            b.messageText = "造好了 \(made.name)"
             b.informativeText = "\(made.fp)\n\(made.pub)"
             b.addButton(withTitle: "复制公钥")
             b.addButton(withTitle: "写进 ~/.ssh")
@@ -639,7 +645,7 @@ final class MenuBarController: NSObject, NSMenuDelegate, NSSearchFieldDelegate, 
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(made.pub, forType: .string)
             case .alertSecondButtonReturn:
-                doInstallToDotSSH(name: name, pem: made.pem, pub: made.pub)
+                doInstallToDotSSH(name: made.name, pem: made.pem, pub: made.pub)
             default:
                 break
             }

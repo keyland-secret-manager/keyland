@@ -23,7 +23,8 @@ public struct Item: Sendable, Equatable {
     public let publicHint: String?
     public let version: Int
     public let expiresAt: Int?
-    public let rotationDueAt: Int?
+    /// 同步作用域（issue #5）：`shared` 跟 iCloud 同步走，`local` 只本机（灾备全量仍带着）。
+    public var syncScope: String = "shared"
     public let createdAt: Int
     public let updatedAt: Int
     /// 密文六元组，不对外参与打印；解密必须带 `id + version`（AAD）。
@@ -69,7 +70,7 @@ public enum AuditAction {
 /// 库。单进程串行使用（CLI 短命令 / agent 常驻），不加自己的锁。
 public final class Vault {
     public let paths: VaultPaths
-    public static let schemaVersion = 1
+    public static let schemaVersion = 2
     public static let defaultRetainedVersions = 8
 
     /// 不是 `private`：`private` 在 Swift 里只到"同一个文件里的扩展"为止，而 job 表的读写
@@ -106,6 +107,10 @@ public final class Vault {
         try db.exec("BEGIN;")
         do {
             try db.exec(Self.schemaSQL)
+            if v >= 1 {
+                // 1→2（issue #5）：老库 item 补 sync_scope 列。新库 CREATE 里已有，重复加列失败无害。
+                try? db.exec("ALTER TABLE item ADD COLUMN sync_scope TEXT NOT NULL DEFAULT 'shared'")
+            }
             try db.exec("PRAGMA user_version = \(Self.schemaVersion);")
             try db.exec("COMMIT;")
         } catch {
@@ -146,7 +151,7 @@ public final class Vault {
       cipher_nonce BLOB NOT NULL,
       version INTEGER NOT NULL,
       expires_at INTEGER,
-      rotation_due_at INTEGER,
+      sync_scope TEXT NOT NULL DEFAULT 'shared',
       created_at INTEGER NOT NULL,
       updated_at INTEGER NOT NULL,
       UNIQUE(project_id, environment, kind, name)
@@ -247,12 +252,39 @@ public final class Vault {
 
     // MARK: - item
 
+    /// 只改提示字段（issue #4：续期后刷 `public_hint` 用）。
+    public func setHint(item: Item, to hint: String?, actor: String = "cli") throws -> Item {
+        _ = actor
+        try db.run("UPDATE item SET public_hint = ?, updated_at = ? WHERE id = ?",
+                   [hint.map { Bind.text($0) } ?? .null, .int(Util.now()), .text(item.id)])
+        guard let fresh = try self.item(slug: item.projectSlug, name: item.name, kind: item.kind,
+                                   environment: item.environment) else {
+            throw KeylandError("内部错误：改完读不到 \(item.name)")
+        }
+        return fresh
+    }
+    /// 同步作用域切换（issue #5）：`shared` 跟 iCloud 走，`local` 只本机。
+    public func updateSyncScope(item: Item, to scope: String, actor: String = "cli") throws -> Item {
+        guard scope == "shared" || scope == "local" else {
+            throw KeylandError("同步作用域只能是 shared 或 local（收到 \(scope)）")
+        }
+        _ = actor
+        try db.run("UPDATE item SET sync_scope = ?, updated_at = ? WHERE id = ?",
+                   [.text(scope), .int(Util.now()), .text(item.id)])
+        guard let fresh = try self.item(slug: item.projectSlug, name: item.name, kind: item.kind,
+                                       environment: item.environment) else {
+            throw KeylandError("内部错误：改完读不到 \(item.name)")
+        }
+        return fresh
+    }
+
+
     private static let itemSelect = """
     SELECT i.id AS id, i.project_id AS project_id, p.slug AS project_slug, i.environment AS environment, i.kind AS kind,
            i.name AS name, i.public_hint AS public_hint, i.alg AS alg, i.kdf_ver AS kdf_ver,
            i.wrapped_dek AS wrapped_dek, i.dek_nonce AS dek_nonce, i.cipher AS cipher,
            i.cipher_nonce AS cipher_nonce, i.version AS version, i.expires_at AS expires_at,
-           i.rotation_due_at AS rotation_due_at, i.created_at AS created_at, i.updated_at AS updated_at
+           i.sync_scope AS sync_scope, i.created_at AS created_at, i.updated_at AS updated_at
     FROM item i JOIN project p ON p.id = i.project_id
     """
 
@@ -268,7 +300,7 @@ public final class Vault {
             cipher: r.blob("cipher") ?? Data(),
             cipherNonce: r.blob("cipher_nonce") ?? Data()
         )
-        return Item(
+        var it = Item(
             id: r.text("id") ?? "",
             projectId: r.text("project_id") ?? "",
             projectSlug: r.text("project_slug") ?? "",
@@ -278,18 +310,19 @@ public final class Vault {
             publicHint: r.isNull("public_hint") ? nil : r.text("public_hint"),
             version: r.int("version") ?? 0,
             expiresAt: r.isNull("expires_at") ? nil : r.int("expires_at"),
-            rotationDueAt: r.isNull("rotation_due_at") ? nil : r.int("rotation_due_at"),
             createdAt: r.int("created_at") ?? 0,
             updatedAt: r.int("updated_at") ?? 0,
             sealed: sealed
         )
+        it.syncScope = r.text("sync_scope") ?? "shared"
+        return it
     }
 
     @discardableResult
     public func addItem(
         slug: String, kind: ItemKind, name: String, value: Data,
         hint: String? = nil, expiresAt: Int? = nil,
-        environment: String = Environment.default, actor: String = "cli"
+        environment: String = Environment.default, syncScope: String = "shared", actor: String = "cli"
     ) throws -> Item {
         guard !name.isEmpty else { throw KeylandError("名字不能为空") }
         guard Environment.valid(environment) else {
@@ -306,7 +339,7 @@ public final class Vault {
         try db.run(
             """
             INSERT INTO item(id, project_id, environment, kind, name, public_hint, alg, kdf_ver, wrapped_dek, dek_nonce,
-                             cipher, cipher_nonce, version, expires_at, rotation_due_at, created_at, updated_at)
+                             cipher, cipher_nonce, version, expires_at, sync_scope, created_at, updated_at)
             VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             """,
             [
@@ -314,7 +347,8 @@ public final class Vault {
                 hint.map { Bind.text($0) } ?? .null,
                 .text(sealed.alg), .int(sealed.kdfVer), .blob(sealed.wrappedDEK), .blob(sealed.dekNonce),
                 .blob(sealed.cipher), .blob(sealed.cipherNonce), .int(1),
-                expiresAt.map { Bind.int($0) } ?? .null, .null,
+                expiresAt.map { Bind.int($0) } ?? .null,
+                .text(syncScope),
                 .int(now), .int(now),
             ]
         )

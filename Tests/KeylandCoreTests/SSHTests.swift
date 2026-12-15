@@ -221,6 +221,17 @@ final class SSHTests: XCTestCase {
             return XCTFail("force 该盖掉")
         }
     }
+    /// issue #8：默认名按 OpenSSH 规范（留空名字就用它，ssh 不用 -i 也能命中）；被占加 _2。
+    func testDefaultNameAndUniqueness() {
+        XCTAssertEqual(SSHKey.defaultName(for: .ed25519), "id_ed25519")
+        XCTAssertEqual(SSHKey.defaultName(for: .ecdsaP256), "id_ecdsa")
+        XCTAssertEqual(SSHKey.defaultName(for: .rsa2048), "id_rsa")
+        XCTAssertEqual(SSHKey.defaultName(for: .rsa4096), "id_rsa")
+        var taken: Set<String> = ["id_ed25519", "id_ed25519_2"]
+        XCTAssertEqual(SSHKey.uniqueName("id_ed25519") { taken.contains($0) }, "id_ed25519_3")
+        taken = []
+        XCTAssertEqual(SSHKey.uniqueName("id_ed25519") { taken.contains($0) }, "id_ed25519")
+    }
 
     /// `ssh-keygen` 跑一把的输出（对拍用）。
     private func capture(_ args: [String]) throws -> String {

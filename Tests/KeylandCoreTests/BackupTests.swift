@@ -41,7 +41,7 @@ final class BackupTests: XCTestCase {
                       hint: String? = nil, expires: Int? = nil) -> BackupItem
     {
         BackupItem(projectSlug: project, environment: env, kind: kind, name: name,
-                   publicHint: hint, expiresAt: expires, rotationDueAt: nil,
+                   publicHint: hint, expiresAt: expires,
                    valueBase64: Data(value.utf8).base64EncodedString())
     }
 
@@ -68,10 +68,10 @@ final class BackupTests: XCTestCase {
         let weird = Data([0x00, 0x01, 0xFF, 0xFE, 0x7F, 0x00, 0x2F, 0x2B, 0x0A])
         let m = manifest([
             BackupItem(projectSlug: "work", environment: "dev", kind: "token", name: "A_TOKEN",
-                       publicHint: nil, expiresAt: 1_770_000_000, rotationDueAt: nil,
+                       publicHint: nil, expiresAt: 1_770_000_000,
                        valueBase64: weird.base64EncodedString()),
             BackupItem(projectSlug: "work", environment: "prod", kind: "secret", name: "B_SECRET",
-                       publicHint: "sha256:beef", expiresAt: nil, rotationDueAt: 1_780_000_000,
+                       publicHint: "sha256:beef", expiresAt: nil,
                        valueBase64: Data("x".utf8).base64EncodedString()),
         ])
 
@@ -97,7 +97,6 @@ final class BackupTests: XCTestCase {
             XCTAssertNil(back.items[0].publicHint)
             XCTAssertEqual(back.items[1].publicHint, "sha256:beef")
             XCTAssertNil(back.items[1].expiresAt)
-            XCTAssertEqual(back.items[1].rotationDueAt, 1_780_000_000)
         }
     }
 
@@ -180,7 +179,7 @@ final class BackupTests: XCTestCase {
         // 备份走文件,不受钥匙串单项 ~1 MiB 的限制;这条就是钉住这一点
         let big = Data((0..<(1024 * 1024)).map { UInt8($0 & 0xFF) })
         let m = manifest([BackupItem(projectSlug: "work", environment: "dev", kind: "secret", name: "BIG",
-                                     publicHint: nil, expiresAt: nil, rotationDueAt: nil,
+                                     publicHint: nil, expiresAt: nil,
                                      valueBase64: big.base64EncodedString())])
         let back = try Backup.open(try sealWithPassphrase(m), key: pwKey)
         XCTAssertEqual(Data(base64Encoded: back.items[0].valueBase64)?.count, big.count)
@@ -314,7 +313,7 @@ final class BackupTests: XCTestCase {
             item("T1", value: "will-not-be-written"),
             BackupItem(projectSlug: "work", environment: "dev", kind: "ssh_key", name: "id_work",
                        publicHint: "SHA256:deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdee",
-                       expiresAt: nil, rotationDueAt: nil,
+                       expiresAt: nil,
                        valueBase64: Data(plainEd25519.utf8).base64EncodedString()),
         ])
         let msg = message { _ = try Backup.restore(poisoned, into: fresh, mode: .merge, dryRun: false) }
@@ -327,7 +326,7 @@ final class BackupTests: XCTestCase {
         for (label, bad) in [
             ("类型", item("X", value: "v", kind: "totem_pole")),
             ("base64", BackupItem(projectSlug: "work", environment: "dev", kind: "token", name: "X",
-                                  publicHint: nil, expiresAt: nil, rotationDueAt: nil, valueBase64: "not base64 !!!")),
+                                  publicHint: nil, expiresAt: nil, valueBase64: "not base64 !!!")),
             ("环境名", item("X", value: "v", env: "DEV!!")),
             ("空值", item("X", value: "")),
             ("私钥", item("X", value: "不是私钥", kind: "ssh_key")),

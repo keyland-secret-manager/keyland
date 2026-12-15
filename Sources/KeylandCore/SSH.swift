@@ -278,6 +278,24 @@ public enum SSHKey {
         case rsa4096 = "rsa-4096"
     }
 
+    /// OpenSSH 的默认文件名（不给 `IdentityFile` 时 ssh 自动试这些）—— 新建**留空名字**就用它，
+    /// 落盘后别的终端工具不用 `-i` 就能命中（issue #8）。
+    public static func defaultName(for type: KeyType) -> String {
+        switch type {
+        case .ed25519: return "id_ed25519"
+        case .ecdsaP256: return "id_ecdsa"
+        case .rsa2048, .rsa3072, .rsa4096: return "id_rsa"
+        }
+    }
+
+    /// 默认名被占就往后缀找（`id_ed25519_2`、`_3`…）：`taken` 是"这名字库里/盘上有没有人用"。
+    public static func uniqueName(_ base: String, taken: (String) -> Bool) -> String {
+        if !taken(base) { return base }
+        var i = 2
+        while taken("\(base)_\(i)") { i += 1 }
+        return "\(base)_\(i)"
+    }
+
     /// 造一对 key（类型可选），直接产出 openssh-key-v1 的 PEM。全程内存，不落盘（DESIGN §5）。
     /// 每种类型都拿 `ssh-keygen -y/-lf` 对拍过（测试里）；布局照 `sshkey.c` 的私钥段反着写。
     public static func generate(_ type: KeyType = .ed25519, comment: String = "")

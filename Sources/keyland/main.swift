@@ -521,7 +521,14 @@ func startRuntime(portFlag: String?) -> (vault: Vault, keyring: VaultKeyring, se
     // 钥匙环是 ssh.sock 与自家面共用的：解锁一次，两边都看得见
     let keyring = VaultKeyring(vault: vault)
     keyring.onNote = { note($0) }
-    let router = AgentRouter(vault: vault, bearer: bearer, keyring: keyring)
+    let router = AgentRouter(vault: vault, bearer: bearer, keyring: keyring, notifyStatus: {
+        // 通知授权状态探针（issue #6）：CenterNotifier.line 是异步回调，这里同步等 2 秒兜底
+        let sem = DispatchSemaphore(value: 0)
+        var text = "未知"
+        CenterNotifier.line { t in text = t; sem.signal() }
+        _ = sem.wait(timeout: .now() + .seconds(2))
+        return text
+    })
     let config = AgentService.Config(port: port, socketPath: paths.agentSocketURL.path,
                                      portFilePath: paths.portURL.path, lockPath: paths.lockURL.path,
                                      sshSocketPath: paths.sshSocketURL.path)
@@ -597,7 +604,7 @@ private func detachJobTick() {
 /// 子命令都在这下面跑；顶层兜住抛出的错误，别把 Swift 的 fatal error 甩给用户看。
 func dispatch() throws {
     // 多余的位置参数不该被静悄悄忽略：`add ssh X` 会默默存出一个名叫 "ssh" 的条目。
-    let maxPositional = ["export": 2, "verify": 2, "project": 2, "backup": 0, "recovery": 2, "mcp": 0, "plugin": 2, "install": 2, "config": 2][command] ?? 1
+    let maxPositional = ["export": 2, "verify": 2, "project": 2, "backup": 0, "recovery": 2, "mcp": 0, "plugin": 2, "install": 2, "config": 2, "import": 2][command] ?? 1
     if args.positional.count > maxPositional {
         fail("\(command) 最多 \(maxPositional) 个位置参数，多出来的是「\(args.positional[maxPositional])」（名字用位置参数，其余走 --kind/--name/--value-from-*）")
     }
@@ -772,10 +779,22 @@ func dispatch() throws {
         }
 
     case "add":
-        let name = args.need(0, "条目名")
         let kindRaw = args.flag("kind") ?? "token"
         guard let kind = ItemKind(rawValue: kindRaw) else {
             fail("kind 只能是 \(ItemKind.allCases.map { $0.rawValue }.joined(separator: "/"))")
+        }
+        // 留空名字：ssh_key 用 OpenSSH 默认文件名（id_ed25519/id_ecdsa/id_rsa，重名加 _2）—— issue #8
+        let name: String
+        if let n = args.positional.first, !n.isEmpty {
+            name = n
+        } else if kind == .sshKey {
+            let type = SSHKey.KeyType(rawValue: args.flag("type") ?? "ed25519") ?? .ed25519
+            let existing = (try? openVault().items(slug: projectSlug,
+                                                   environment: args.flag("env") ?? Environment.default)) ?? []
+            name = SSHKey.uniqueName(SSHKey.defaultName(for: type)) { n in existing.contains { $0.name == n } }
+            note("没给名字，用 OpenSSH 默认名：\(name)")
+        } else {
+            fail("要条目名（ssh_key 可以留空，自动用 OpenSSH 默认名）")
         }
         // --format 有两种用法：值从外头来时校验形状（粘贴截断当场就报错），
         // 没给值而该种类本地能造时现造一条。
@@ -902,6 +921,52 @@ func dispatch() throws {
             out("写了 \(expanded)（0600，\(value.count) B）")
         } else {
             FileHandle.standardOutput.write(value)
+        }
+
+    case "import":
+        // 导入本机已有私钥（issue #8）：ssh = 单文件/粘贴；ssh-dir = 扫目录整批。
+        // 名字缺省 = 文件名（重名自动加 _2）；同内容重导 = 幂等跳过。
+        let sub = args.need(0, "import 子命令：ssh / ssh-dir")
+        let vault = openVault()
+        let env = args.flag("env") ?? Environment.default
+        func importOne(name: String, value: Data) throws {
+            let parsed = try SSHKey.parsePrivate(value)
+            let existing = try vault.items(slug: projectSlug, environment: env)
+            if let hit = existing.first(where: { $0.name == name }), (try vault.plaintext(of: hit)) == value {
+                note("已收过（同一把）：\(name)")
+                return
+            }
+            let finalName = SSHKey.uniqueName(name) { n in existing.contains { $0.name == n } }
+            let item = try vault.addItem(slug: projectSlug, kind: .sshKey, name: finalName, value: value,
+                                         hint: parsed.fingerprint, environment: env,
+                                         actor: "cli:uid\(getuid())")
+            out("收了 \(item.projectSlug)/\(env)/\(item.name)  \(parsed.fingerprint ?? "")")
+        }
+        switch sub {
+        case "ssh-dir":
+            let dir = ((Array(args.positional.dropFirst()).first ?? "~/.ssh") as NSString).expandingTildeInPath
+            let kids = ((try? FileManager.default.contentsOfDirectory(atPath: dir)) ?? []).sorted()
+            var count = 0
+            for kid in kids where !kid.hasSuffix(".pub") {
+                let p = (dir as NSString).appendingPathComponent(kid)
+                guard let value = try? Data(contentsOf: URL(fileURLWithPath: p)), !value.isEmpty,
+                      (try? SSHKey.parsePrivate(value)) != nil else { continue }
+                try importOne(name: kid, value: value)
+                count += 1
+            }
+            if count == 0 { out("\(dir) 里没认出 openssh 私钥（.pub 跳过，老式 PEM 也不收）") }
+        case "ssh":
+            let value: Data
+            if let f = args.flag("file") {
+                value = try Data(contentsOf: URL(fileURLWithPath: (f as NSString).expandingTildeInPath))
+            } else {
+                value = readValue(args)
+            }
+            let base = args.flag("name")
+                ?? ((args.flag("file") ?? "id_imported") as NSString).lastPathComponent
+            try importOne(name: base, value: value)
+        default:
+            fail("import 子命令不认识：\(sub)（ssh / ssh-dir）")
         }
 
     case "rm":
