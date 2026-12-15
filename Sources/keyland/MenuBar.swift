@@ -23,6 +23,8 @@ private final class MenuSearchField: NSSearchField {
 /// 把结构摆成 `NSMenuItem`、写剪贴板。
 final class MenuBarController: NSObject, NSMenuDelegate, NSSearchFieldDelegate, NSApplicationDelegate {
     private let vault: Vault
+    /// 开机启动开关（配置）用。宿主注入 —— 跟设置页 PATCH 同一个源。
+    private let loginItem: (any LoginItemControlling)?
     private let keyring: VaultKeyring
     private let service: AgentService
     private let dataDir: URL
@@ -56,8 +58,10 @@ final class MenuBarController: NSObject, NSMenuDelegate, NSSearchFieldDelegate, 
     /// 二进制值走 `public.data`（`NSPasteboard.PasteboardType` 上没有 `.data` 这个成员）
     private static let dataType = NSPasteboard.PasteboardType("public.data")
 
-    init(vault: Vault, keyring: VaultKeyring, service: AgentService, dataDir: URL, copyTTL: Int) {
+    init(vault: Vault, keyring: VaultKeyring, service: AgentService, dataDir: URL, copyTTL: Int,
+         loginItem: (any LoginItemControlling)? = nil) {
         self.vault = vault
+        self.loginItem = loginItem
         self.keyring = keyring
         self.service = service
         self.dataDir = dataDir
@@ -144,6 +148,11 @@ final class MenuBarController: NSObject, NSMenuDelegate, NSSearchFieldDelegate, 
                 }
                 return true
             }
+            // 普通动作行（开机启动这类开关）按标题点：smoke 要能点到菜单里的开关
+            if it.representedObject == nil && it.title == name && it.action != nil {
+                menu.performActionForItem(at: i)
+                return true
+            }
         }
         return false
     }
@@ -157,6 +166,7 @@ final class MenuBarController: NSObject, NSMenuDelegate, NSSearchFieldDelegate, 
         for it in menu.items {
             if it.isSeparatorItem { lines.append("  --"); continue }
             var marks: [String] = []
+            if it.state == .on { marks.append("✓") }
             if !it.isEnabled { marks.append("禁用") }
             if it.view != nil { marks.append("view:\(type(of: it.view!))") }
             if it.isAlternate { marks.append("⌥ 备选") }
@@ -311,6 +321,10 @@ final class MenuBarController: NSObject, NSMenuDelegate, NSSearchFieldDelegate, 
         if !cliStatus.ok { menu.addItem(item("把 keyland 加进 PATH…", #selector(fixCLIPath(_:)))) }
         // 有新版就多一行（点了就地装好并重启）；「停用菜单栏」是这个菜单里唯一管自己的开关
         if let up = updateRow() { menu.addItem(.separator()); menu.addItem(up) }
+        // 开机启动 = 一等配置开关（库里 meta + 真登录项），跟设置页那颗同一个源
+        let liIt = item("开机启动", #selector(toggleLaunchAtLogin(_:)))
+        liIt.state = service.onWork { LoginItems.launchAtLoginIsOn(vault, via: loginItem) } ? .on : .off
+        menu.addItem(liIt)
         menu.addItem(item("停用菜单栏（下次起生效）", #selector(disableMenuBar(_:))))
         menu.addItem(.separator())
         menu.addItem(item("退出", #selector(quit(_:))))
@@ -674,6 +688,23 @@ final class MenuBarController: NSObject, NSMenuDelegate, NSSearchFieldDelegate, 
         }
     }
 
+    /// 开机启动开关（配置）：动作走真登录项，成功才把选择记进库里的 meta。
+    @objc private func toggleLaunchAtLogin(_ sender: NSMenuItem) {
+        statusItem?.menu?.cancelTracking()
+        let want = sender.state != .on
+        let done: Result<Void, Error> = service.onWork {
+            do {
+                try LoginItems.setLaunchAtLogin(vault, on: want, via: loginItem)
+                return .success(())
+            } catch { return .failure(error) }
+        }
+        switch done {
+        case .success:
+            NSLog("keyland: 开机启动 = %@", want ? "开" : "关") // 可逆开关不弹窗：勾自己会翻
+        case .failure(let e): complain("切换失败：\(e)")
+        }
+        if let menu = statusItem?.menu { populate(menu) }
+    }
     @objc private func disableMenuBar(_ sender: NSMenuItem) {
         statusItem?.menu?.cancelTracking()
         let done: Result<Void, Error> = service.onWork {

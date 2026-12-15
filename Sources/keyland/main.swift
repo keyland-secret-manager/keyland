@@ -2054,16 +2054,25 @@ func dispatch() throws {
             out("menu-bar    \(Settings.describe(vault, Settings.menuBarKey))   .app 起来时要不要菜单栏图标")
             out("cloud       \(Settings.describe(vault, Settings.cloudKey))   允不允许往 iCloud 放东西")
             out("update-auto \(Settings.describe(vault, Settings.updateAutoKey))   有新版就自己装好重启")
-            out("改：keyland config menu-bar|cloud|update-auto on|off")
+            out("launch-at-login \(Settings.describe(vault, Settings.launchAtLoginKey, defaultOn: false))   登录时拉起 Keyland（开机启动）")
+            out("改：keyland config menu-bar|cloud|update-auto|launch-at-login on|off")
         case (let k?, let v?):
+            guard v == "on" || v == "off" else { fail("值只认 on / off：\(v)") }
+            if k == "launch-at-login" {
+                // 开机启动 = 配置 + 动作（真登录项），不能只写 meta
+                try LoginItems.setLaunchAtLogin(vault, on: v == "on", via: LoginItems.fromEnvironment())
+                out("launch-at-login = \(v)")
+                out(v == "off" ? "  下次登录不再拉起 Keyland（菜单栏那颗开关、设置页也能改）"
+                              : "  登录时会拉起 Keyland（系统设置 › 登录项 里看得见、删得掉）")
+                break
+            }
             let metaKey: String
             switch k {
             case "menu-bar": metaKey = Settings.menuBarKey
             case "cloud": metaKey = Settings.cloudKey
             case "update-auto": metaKey = Settings.updateAutoKey
-            default: fail("不认识的开关：\(k)（menu-bar / cloud / update-auto）")
+            default: fail("不认识的开关：\(k)（menu-bar / cloud / update-auto / launch-at-login）")
             }
-            guard v == "on" || v == "off" else { fail("值只认 on / off：\(v)") }
             try Settings.set(vault, metaKey, on: v == "on")
             out("\(k) = \(v)")
             switch metaKey {
@@ -2078,7 +2087,7 @@ func dispatch() throws {
                               : "  从现在起允许往 iCloud 放（sync push 会拷去 iCloud Drive 的 keyland/）")
             }
         default:
-            fail("用法：keyland config（看）／ keyland config menu-bar|cloud|update-auto on|off")
+            fail("用法：keyland config（看）／ keyland config menu-bar|cloud|update-auto|launch-at-login on|off")
         }
     case "update":
         // 现查 GitHub releases（只读公开列表，不带本机信息）；定期 job 每天也查，
@@ -2187,7 +2196,7 @@ func dispatch() throws {
             let ttl = Int(args.flag("copy-ttl") ?? "15") ?? -1
             guard ttl >= 0 else { fail("--copy-ttl 要的是秒数（0 = 不清剪贴板）") }
             let controller = MenuBarController(vault: rt.vault, keyring: rt.keyring, service: rt.service,
-                                              dataDir: paths.dir, copyTTL: ttl)
+                                              dataDir: paths.dir, copyTTL: ttl, loginItem: LoginItems.fromEnvironment())
             // 这两行是状态不是数据，走 note：双击起来的 app 没有 stdout，走 out 就等于没写
             note("菜单栏起来了：\(AgentService.loopbackURL(port: rt.service.boundPort))　UDS \(paths.agentSocketURL.path)")
             note("图标在屏幕右上角；Ctrl-C 或菜单里「退出」停。SSH_AUTH_SOCK：eval \"$(keyland ssh-sock --print-env)\"")
@@ -2213,7 +2222,7 @@ func dispatch() throws {
             let stay = Int(args.flag("stay") ?? "0") ?? -1
             guard stay >= 0 else { fail("--stay 要的是秒数（菜单开着等多久再退，给截图用）") }
             let controller = MenuBarController(vault: rt.vault, keyring: rt.keyring, service: rt.service,
-                                              dataDir: paths.dir, copyTTL: ttl)
+                                              dataDir: paths.dir, copyTTL: ttl, loginItem: LoginItems.fromEnvironment())
             let q = args.flag("query")
             let click = args.flag("click")
             let open = args.bool("open")

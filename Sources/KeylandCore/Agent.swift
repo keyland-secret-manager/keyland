@@ -35,7 +35,7 @@ public struct AgentRouter {
         }
     }
 
-    public static let version = "0.3.14"
+    public static let version = "0.3.15"
 
     public let vault: Vault
     public let bearer: String
@@ -594,7 +594,7 @@ public struct AgentRouter {
             "version": .string(AgentRouter.version),
             "latestTag": latest.map { .string($0) } ?? .null,
             "notify": .string(notifyStatus?() ?? "未知"),
-            "launchAtLogin": .bool(loginItem?.isEnabled ?? false),
+            "launchAtLogin": .bool(LoginItems.launchAtLoginIsOn(vault, via: loginItem)),
             "launchAtLoginNote": loginItem.flatMap { $0.note }.map { .string($0) } ?? .null,
         ]))
     }
@@ -611,12 +611,12 @@ public struct AgentRouter {
                 }
             }
             if let v = body["launchAtLogin"]?.boolValue {
-                guard let li = loginItem else {
+                guard loginItem != nil else {
                     return .apiError(501, "这个宿主没接登录项：从 Keyland.app 打开管理页才有开关；纯后台开机走 keyland agent install")
                 }
-                if v { try li.enable() } else { try li.disable() }
+                try LoginItems.setLaunchAtLogin(vault, on: v, via: loginItem)
                 changed["launchAtLogin"] = .bool(v)
-                if let n = li.note { changed["launchAtLoginNote"] = .string(n) }
+                if let n = loginItem.flatMap({ $0.note }) { changed["launchAtLoginNote"] = .string(n) }
             }
             return .json(200, .object(changed.isEmpty ? ["changed": .bool(false)] : changed))
         } catch { return .apiError(500, "\(error)") }

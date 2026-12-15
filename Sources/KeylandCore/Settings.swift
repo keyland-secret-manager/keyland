@@ -13,6 +13,8 @@ public enum Settings {
     public static let cloudKey = "cloud"
     /// 有新版就自己装好重启（Jobs 的 update-check 分支与菜单那行都看它）。缺省开。
     public static let updateAutoKey = "update:auto"
+    /// 开机启动（登录时拉起 Keyland）。缺省**关**：装好不等于要开机自启，让人自己开。
+    public static let launchAtLoginKey = "ui:launch-at-login"
 
     public static func isOn(_ vault: Vault, _ key: String) -> Bool {
         ((try? vault.metaValue(key)) ?? nil) != "off"
@@ -23,11 +25,11 @@ public enum Settings {
     }
 
     /// `config ls` 里那一列：没设过写"默认开"，不装作用户选过。
-    public static func describe(_ vault: Vault, _ key: String) -> String {
+    public static func describe(_ vault: Vault, _ key: String, defaultOn: Bool = true) -> String {
         switch (try? vault.metaValue(key)) ?? nil {
         case "on": return "开（你设的）"
         case "off": return "关（你设的）"
-        default: return "开（默认）"
+        default: return defaultOn ? "开（默认）" : "关（默认）"
         }
     }
 }

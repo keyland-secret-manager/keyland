@@ -51,4 +51,20 @@ public enum LoginItems {
     public static func fromEnvironment() -> any LoginItemControlling {
         Bundle.main.bundleIdentifier == "com.keyland.app" ? SMLoginItem() : NoLoginItem()
     }
+
+    /// 开机启动 = 一等配置（库里 meta，`config ls` 看得见）+ 真登录项的动作。
+    /// 设置页 PATCH、菜单栏那颗开关都走这一口：动作成功才写配置。没接登录项的宿主直接拒。
+    public static func setLaunchAtLogin(_ vault: Vault, on: Bool, via loginItem: (any LoginItemControlling)?) throws {
+        guard let li = loginItem else {
+            throw KeylandError("这个宿主没接登录项：从 Keyland.app 打开管理页才有开关；纯后台开机走 keyland agent install")
+        }
+        if on { try li.enable() } else { try li.disable() }
+        try Settings.set(vault, Settings.launchAtLoginKey, on: on)
+    }
+
+    /// 显示状态：有真登录项看真状态（系统设置里被删了如实显示关），没有才看库里的配置。
+    public static func launchAtLoginIsOn(_ vault: Vault, via loginItem: (any LoginItemControlling)?) -> Bool {
+        if let li = loginItem { return li.isEnabled }
+        return ((try? vault.metaValue(Settings.launchAtLoginKey)) ?? nil) == "on"
+    }
 }
