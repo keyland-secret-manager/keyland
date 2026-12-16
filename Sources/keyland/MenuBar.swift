@@ -317,6 +317,7 @@ final class MenuBarController: NSObject, NSMenuDelegate, NSSearchFieldDelegate, 
 
         menu.addItem(item("新建 SSH 密钥…", #selector(newSSHKey(_:))))
         menu.addItem(item("管理页面…", #selector(openManagePage(_:))))
+        menu.addItem(item("使用指南…", #selector(openGuide(_:))))
         menu.addItem(item("打开数据目录", #selector(openDataDir(_:))))
         if !cliStatus.ok { menu.addItem(item("把 keyland 加进 PATH…", #selector(fixCLIPath(_:)))) }
         // 有新版就多一行（点了就地装好并重启）；「停用菜单栏」是这个菜单里唯一管自己的开关
@@ -683,6 +684,27 @@ final class MenuBarController: NSObject, NSMenuDelegate, NSSearchFieldDelegate, 
         switch got {
         case .failure(let e):
             complain("管理页开不了：\(e)")
+        case .success(let url):
+            if let u = URL(string: url) { NSWorkspace.shared.open(u) }
+        }
+    }
+
+    /// 使用指南：开管理页并拉起帮助抽屉（页面认 `help=1`）。
+    @objc private func openGuide(_ sender: NSMenuItem) {
+        statusItem?.menu?.cancelTracking()
+        let got: Result<String, Error> = service.onWork {
+            do {
+                let port = service.boundPort
+                guard port > 0 else { throw KeylandError("agent 没在跑") }
+                guard let bearer = try vault.apiBearer(), !bearer.isEmpty else {
+                    throw KeylandError("没有 bearer（keyland init）")
+                }
+                return .success("http://127.0.0.1:\(port)/manage#token=\(bearer)&help=1")
+            } catch { return .failure(error) }
+        }
+        switch got {
+        case .failure(let e):
+            complain("指南开不了：\(e)")
         case .success(let url):
             if let u = URL(string: url) { NSWorkspace.shared.open(u) }
         }

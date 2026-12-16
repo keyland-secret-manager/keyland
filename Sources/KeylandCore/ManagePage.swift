@@ -74,6 +74,7 @@ public enum ManagePage {
   <span class="spacer"></span>
   <span class="hint" id="ver"></span>
   <span class="hint" id="update-state"></span>
+  <button onclick="openHelp()" title="操作指南">？</button>
   <button onclick="openSettings()" title="设置">⚙</button>
 </div>
 
@@ -843,6 +844,23 @@ public enum ManagePage {
     }
   }
 
+  // ---------- 操作指南 ----------
+  function openHelp() {
+    openDrawer('操作指南', `
+      <h3>核心场景：交换公钥，多机免密</h3>
+      <ol>
+        <li><b>造 key</b>：「生成 SSH 密钥」（默认 ed25519）；已有的用「导入 ~/.ssh 里的密钥」收进来。</li>
+        <li><b>本机免密</b>：密钥行 →「导入到 ssh」，私钥装进 <code>~/.ssh</code>（0600；重名会让你选覆盖/换名/取消，覆盖前自动留 0600 回滚副本）。</li>
+        <li><b>给别的机器免密</b>：把<b>公钥</b>给对方 —— 菜单或行里「复制公钥 / 分享… / 公钥进 iCloud」；对方是台服务器就一条命令：
+          <br><code>keyland install ssh --name 名字 --target user@host</code>
+          <br>（= ssh-copy-id：公钥进对方 authorized_keys、整行去重、私钥不出机。）</li>
+        <li><b>同一把 key 铺多台机</b>：同步 Tab 推 iCloud（只出「共享」条目），别机拉回来再各自「导入到 ssh」；或
+          <code>keyland export ssh --name 名字 --dest 路径</code> 导出私钥文件（0600）带过去。</li>
+        <li><b>给手机 / 第三方客户端</b>：私钥只以<b>导出文件</b>分享（两步确认）；对外永远只给公钥。</li>
+      </ol>
+      <p class="warn">铁规矩：<b>私钥的去向只有「安装到 ~/.ssh」和「导出文件」，永远不裸分享。</b>出去的都是公钥。</p>
+      <p class="hint">Token：「＋ 生成」按方案造；外部签发的用「录入」（形状对不上当场拦）；到期与续期在 Token 列表，续期走插件向导。更多看 <code>keyland --help</code> 与仓库 docs。</p>`);
+  }
   // ---------- 设置抽屉 ----------
   async function openSettings() {
     let s = {};
@@ -899,6 +917,7 @@ public enum ManagePage {
     const params = new URLSearchParams(location.hash.slice(1));
     const tab = params.get('tab');
     if (tab) showTab(tab);
+    if (params.get('help')) openHelp();
     // 深链按条目 id 定位（issue #2）：同名不同项目/环境也不点错行；老的 #item=名字 兜底
     const id = params.get('id');
     const name = params.get('item');
