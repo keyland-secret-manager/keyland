@@ -1,0 +1,29 @@
+# macOS arm64 runner 容量问题（2026-11 起，GitHub 全平台）：job 排队 15 分钟拿不到 runner
+# 会被整只取消（零步骤 —— actions/runner#4833、community discussion #212075）。
+# CI 被这种取消砸了就自动补跑，最多 3 次尝试；ubuntu 上跑这条，不受 macOS 容量影响。
+name: CI requeue
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+
+jobs:
+  retry:
+    if: github.event.workflow_run.conclusion == 'cancelled'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - name: 补跑（最多 3 次尝试）
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: |
+          attempts=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/$RUN_ID" --jq '.run_attempt')
+          echo "本次已尝试 $attempts 次"
+          if [ "$attempts" -lt 3 ]; then
+            gh api -X POST "repos/${GITHUB_REPOSITORY}/actions/runs/$RUN_ID/rerun" >/dev/null
+            echo "补跑已排队"
+          else
+            echo "3 次都没排到 macOS runner —— GitHub 容量问题，稍后手动重跑就行"
+          fi
