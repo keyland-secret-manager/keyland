@@ -1,6 +1,8 @@
 # macOS arm64 runner 容量问题（2026-11 起，GitHub 全平台）：job 排队 15 分钟拿不到 runner
 # 会被整只取消（零步骤 —— actions/runner#4833、community discussion #212075）。
-# CI 被这种取消砸了就自动补跑，最多 3 次尝试；ubuntu 上跑这条，不受 macOS 容量影响。
+# 注意：这种取消的 **run 结论是 failure、job 结论才是 cancelled** —— 所以这里对 failure 也开闸，
+# 再看 job 结论区分"容量取消"（救，最多 3 次尝试）与"真跑失败"（不救，留给人修）。
+# 这条跑在 ubuntu 上，不受 macOS 容量影响。
 name: CI requeue
 on:
   workflow_run:
@@ -9,21 +11,30 @@ on:
 
 jobs:
   retry:
-    if: github.event.workflow_run.conclusion == 'cancelled'
+    if: github.event.workflow_run.conclusion == 'cancelled' || github.event.workflow_run.conclusion == 'failure'
     runs-on: ubuntu-latest
     permissions:
       actions: write
     steps:
-      - name: 补跑（最多 3 次尝试）
+      - name: 是容量取消就补跑（最多 3 次尝试）
         env:
           GH_TOKEN: ${{ github.token }}
           RUN_ID: ${{ github.event.workflow_run.id }}
         run: |
-          attempts=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/$RUN_ID" --jq '.run_attempt')
-          echo "本次已尝试 $attempts 次"
-          if [ "$attempts" -lt 3 ]; then
-            gh api -X POST "repos/${GITHUB_REPOSITORY}/actions/runs/$RUN_ID/rerun" >/dev/null
-            echo "补跑已排队"
-          else
-            echo "3 次都没排到 macOS runner —— GitHub 容量问题，稍后手动重跑就行"
-          fi
+          jobs=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/$RUN_ID/jobs" --jq '[.jobs[].conclusion] | join(",")')
+          echo "job 结论：${jobs:-（无）}"
+          case "$jobs" in
+            *cancelled*)
+              attempts=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/$RUN_ID" --jq '.run_attempt')
+              echo "容量取消，已尝试 $attempts 次"
+              if [ "$attempts" -lt 3 ]; then
+                gh api -X POST "repos/${GITHUB_REPOSITORY}/actions/runs/$RUN_ID/rerun" >/dev/null
+                echo "补跑已排队"
+              else
+                echo "3 次都没排到 macOS runner —— GitHub 容量问题，稍后手动重跑就行"
+              fi
+              ;;
+            *)
+              echo "不是容量取消（job 结论 $jobs），不补跑 —— 真失败留给人修"
+              ;;
+          esac
